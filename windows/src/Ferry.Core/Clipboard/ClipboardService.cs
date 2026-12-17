@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Ferry.Core.Domain;
 using Ferry.Core.Protocol;
@@ -114,10 +115,76 @@ public sealed partial class ClipboardService
 
     public void ClearLatest(ClipboardOrigin origin)
     {
-        var latest = _database.GetLatestClipboard(origin);
-        if (latest is not null)
+        _database.ClearLatestClipboard(origin);
+    }
+
+    /**
+     * 列出指定来源最近若干条已完成的剪贴板快照
+     */
+    public IReadOnlyList<ClipboardSnapshot> ListRecent(
+        ClipboardOrigin origin,
+        int limit)
+    {
+        return _database.ListRecentClipboards(origin, limit)
+            .Select(entity => entity.ToSnapshot())
+            .ToArray();
+    }
+
+    /**
+     * 读取剪贴板快照中的纯文本预览 非文本返回 null 失败也返回 null
+     */
+    public string? GetTextPreview(Guid id)
+    {
+        try
         {
-            DeleteSnapshot(latest.Id);
+            var snapshot = RequireSnapshot(id);
+            var text = snapshot.Representations.FirstOrDefault(
+                item => string.Equals(
+                    item.MediaType,
+                    "text/plain",
+                    StringComparison.OrdinalIgnoreCase));
+            if (text is null || text.Length > MaxRepresentationBytes)
+            {
+                return null;
+            }
+
+            var content = ReadAsset(id, text.AssetId);
+            var value = Encoding.UTF8.GetString(content);
+            return value.Length <= 500
+                ? value
+                : value[..500] + "…";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /**
+     * 删除单条剪贴板快照 仅限指定来源 不存在或来源不符返回 false
+     */
+    public bool DeleteSnapshot(
+        Guid id,
+        ClipboardOrigin origin)
+    {
+        var snapshot = _database.GetClipboard(id);
+        if (snapshot is null || snapshot.Origin != origin)
+        {
+            return false;
+        }
+
+        DeleteSnapshot(id);
+        return true;
+    }
+
+    /**
+     * 清空指定来源的全部剪贴板快照
+     */
+    public void ClearHistory(ClipboardOrigin origin)
+    {
+        foreach (var id in _database.ListClipboardIds(origin))
+        {
+            DeleteSnapshot(id);
         }
     }
 
@@ -410,9 +477,11 @@ public sealed partial class ClipboardService
             }
 
             _database.CompleteClipboard(id, entity.Origin, now);
-            if (previous is not null && previous.Id != id)
+            foreach (var pruned in _database.PruneClipboards(
+                entity.Origin,
+                10))
             {
-                DeleteSnapshot(previous.Id);
+                TryDeleteDirectory(GetSnapshotDirectory(pruned));
             }
 
             completed = true;

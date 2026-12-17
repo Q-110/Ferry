@@ -130,6 +130,42 @@ public struct ClipboardSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let origin: ClipboardOrigin
+    public let createdAtUtc: Date
+    public let complete: Bool
+    public let sourceFileName: String?
+    public let representations: [ClipboardRepresentation]
+    public let previewText: String?
+
+    public init(
+        id: UUID,
+        origin: ClipboardOrigin,
+        createdAtUtc: Date,
+        complete: Bool,
+        sourceFileName: String?,
+        representations: [ClipboardRepresentation],
+        previewText: String?
+    ) {
+        self.id = id
+        self.origin = origin
+        self.createdAtUtc = createdAtUtc
+        self.complete = complete
+        self.sourceFileName = sourceFileName
+        self.representations = representations
+        self.previewText = previewText
+    }
+}
+
+public struct ClipboardHistoryResponse: Codable, Equatable, Sendable {
+    public let items: [ClipboardHistoryItem]
+
+    public init(items: [ClipboardHistoryItem]) {
+        self.items = items
+    }
+}
+
 public enum EventType: String, Codable, Sendable {
     case clipboard
     case file

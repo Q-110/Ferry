@@ -190,6 +190,28 @@ public sealed class ApiIntegrationTests
             $"clipboard/{created.Id:D}/assets/text-plain?allowRelay=true");
         Assert.Equal(text, downloadedText);
 
+        var windowsSnapshot = await services.Clipboard.SaveLocalAsync(
+            ClipboardOrigin.Windows,
+            DateTimeOffset.UtcNow.AddSeconds(1),
+            null,
+            [
+                new ClipboardCaptureRepresentation(
+                    "text-plain",
+                    "text/plain",
+                    text)
+            ]);
+        var history = await ReadAsync<ClipboardHistoryResponse>(
+            await client.GetAsync("clipboard/recent?origin=windows&limit=10"));
+        Assert.Single(history.Items);
+        Assert.Equal(windowsSnapshot.Id, history.Items[0].Id);
+        Assert.Equal("接口测试", history.Items[0].PreviewText);
+        var deletedHistory = await client.DeleteAsync(
+            $"clipboard/{windowsSnapshot.Id:D}");
+        Assert.Equal(HttpStatusCode.NoContent, deletedHistory.StatusCode);
+        var emptyHistory = await ReadAsync<ClipboardHistoryResponse>(
+            await client.GetAsync("clipboard/recent?origin=windows&limit=10"));
+        Assert.Empty(emptyHistory.Items);
+
         var fileBytes = "0123456789"u8.ToArray();
         var manifest = CreateManifest(fileBytes, "api.bin", 4);
         var createdFileResponse = await client.PostAsync(

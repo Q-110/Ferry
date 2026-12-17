@@ -126,6 +126,24 @@ public sealed record ClipboardSnapshot(
     IReadOnlyList<ClipboardRepresentation> Representations);
 
 /**
+ * 剪贴板历史单项 包含文本预览
+ */
+public sealed record ClipboardHistoryItem(
+    Guid Id,
+    ClipboardOrigin Origin,
+    DateTimeOffset CreatedAtUtc,
+    bool Complete,
+    string? SourceFileName,
+    IReadOnlyList<ClipboardRepresentation> Representations,
+    string? PreviewText);
+
+/**
+ * 剪贴板历史列表响应
+ */
+public sealed record ClipboardHistoryResponse(
+    IReadOnlyList<ClipboardHistoryItem> Items);
+
+/**
  * 增量事件
  */
 public sealed record FerryEvent(

@@ -515,7 +515,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             : _services.Clipboard.GetSnapshot(snapshotId.Value);
         if (snapshot is null || origin is null)
         {
-            ClipboardSummary = "等待复制";
+            ClipboardSummary = "暂无复制内容";
             ClipboardDetail = string.Empty;
             _lastClipboardId = Guid.Empty;
             _lastClipboardOrigin = null;
@@ -531,11 +531,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         var source = origin == ClipboardOrigin.Iphone
-            ? "来自 iPhone · 已写入"
-            : "来自 Windows";
+            ? "来自 iPhone · 已写入系统剪贴板"
+            : "系统剪贴板 · Windows";
         var changedAt = runtime.SystemClipboardChangedAtUtc ??
             snapshot.CreatedAtUtc;
-        ClipboardDetail = source + " " +
+        ClipboardDetail = source + " · " +
             changedAt.ToLocalTime().ToString("HH:mm:ss");
     }
 

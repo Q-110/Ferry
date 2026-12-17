@@ -46,7 +46,7 @@ public sealed class ClipboardTests : IDisposable
     }
 
     [Fact]
-    public async Task Snapshot_IsIdempotent_CompletesOnlyAfterAllAssets_AndKeepsLatestOnly()
+    public async Task Snapshot_IsIdempotent_CompletesOnlyAfterAllAssets_AndKeepsHistory()
     {
         var protector = new TrackingProtector(threshold: 1024);
         var service = new ClipboardService(
@@ -102,9 +102,15 @@ public sealed class ClipboardTests : IDisposable
             ]);
 
         Assert.Equal(next.Id, service.GetLatest(ClipboardOrigin.Windows)!.Id);
-        Assert.Null(service.GetSnapshot(created.Id));
-        Assert.Throws<ApiException>(
-            () => service.ReadAsset(created.Id, "text-plain"));
+        Assert.NotNull(service.GetSnapshot(created.Id));
+        Assert.Equal(
+            text,
+            service.ReadAsset(created.Id, "text-plain"));
+        Assert.Equal(
+            [next.Id, created.Id],
+            service.ListRecent(ClipboardOrigin.Windows, 10)
+                .Select(item => item.Id)
+                .ToArray());
         Assert.Equal(3, protector.ProtectCalls);
     }
 
@@ -234,6 +240,48 @@ public sealed class ClipboardTests : IDisposable
 
         Assert.Equal(413, exception.StatusCode);
         Assert.Equal("clipboard_too_large", exception.Code);
+    }
+
+    [Fact]
+    public async Task History_KeepsTenMostRecent_AndDeleteRestoresLatest()
+    {
+        var service = new ClipboardService(
+            _workspace.Database,
+            _workspace.DataDirectory,
+            new TrackingProtector(1024),
+            _workspace.Clock);
+        var start = _workspace.Clock.Now;
+        var snapshots = new List<ClipboardSnapshot>();
+        for (var index = 0; index < 12; index++)
+        {
+            snapshots.Add(await service.SaveLocalAsync(
+                ClipboardOrigin.Windows,
+                start.AddSeconds(index),
+                null,
+                [Representation($"text-{index}")]));
+        }
+
+        var recent = service.ListRecent(ClipboardOrigin.Windows, 10);
+        Assert.Equal(10, recent.Count);
+        Assert.Equal(snapshots[^1].Id, recent[0].Id);
+        Assert.Equal(snapshots[^10].Id, recent[^1].Id);
+        Assert.Null(service.GetSnapshot(snapshots[0].Id));
+        Assert.Equal(
+            "text-11",
+            service.GetTextPreview(snapshots[^1].Id));
+        Assert.True(service.DeleteSnapshot(
+            snapshots[^1].Id,
+            ClipboardOrigin.Windows));
+        Assert.Equal(
+            snapshots[^2].Id,
+            service.GetLatest(ClipboardOrigin.Windows)!.Id);
+        Assert.Equal(
+            "text-10",
+            service.GetTextPreview(snapshots[^2].Id));
+
+        service.ClearHistory(ClipboardOrigin.Windows);
+        Assert.Empty(service.ListRecent(ClipboardOrigin.Windows, 10));
+        Assert.Null(service.GetLatest(ClipboardOrigin.Windows));
     }
 
     private static ClipboardCaptureRepresentation Representation(string text)

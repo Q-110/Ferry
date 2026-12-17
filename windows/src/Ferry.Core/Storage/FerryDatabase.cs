@@ -289,6 +289,22 @@ public sealed class FerryDatabase : IDisposable
         }
     }
 
+    /**
+     * 清除指定来源的最新剪贴板指针 不删除历史快照
+     */
+    public void ClearLatestClipboard(ClipboardOrigin origin)
+    {
+        lock (_gate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                "DELETE FROM clipboard_latest WHERE Origin = $origin";
+            command.Parameters.AddWithValue("$origin", ToWire(origin));
+            command.ExecuteNonQuery();
+        }
+    }
+
     public long CompleteClipboard(
         Guid id,
         ClipboardOrigin origin,
@@ -325,6 +341,123 @@ public sealed class FerryDatabase : IDisposable
                 completedAtUtc);
             transaction.Commit();
             return eventId;
+        }
+    }
+
+    /**
+     * 列出指定来源最近若干条已完成的剪贴板快照 按完成时间倒序
+     */
+    public IReadOnlyList<ClipboardEntity> ListRecentClipboards(
+        ClipboardOrigin origin,
+        int limit)
+    {
+        lock (_gate)
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                SELECT snapshot.Id, snapshot.Origin, snapshot.CreatedAtUtc,
+                       snapshot.Complete, snapshot.SourceFileName,
+                       snapshot.RepresentationsJson, snapshot.CaptureSequence
+                FROM clipboard_snapshots AS snapshot
+                WHERE snapshot.Origin = $origin
+                  AND snapshot.Complete = 1
+                ORDER BY snapshot.CreatedAtUtc DESC, snapshot.Id DESC
+                LIMIT $limit
+                """;
+            command.Parameters.AddWithValue("$origin", ToWire(origin));
+            command.Parameters.AddWithValue("$limit", Math.Max(1, limit));
+            using var reader = command.ExecuteReader();
+            var result = new List<ClipboardEntity>();
+            while (reader.Read())
+            {
+                result.Add(ReadClipboard(reader));
+            }
+
+            return result;
+        }
+    }
+
+    /**
+     * 删除指定来源的旧剪贴板快照 仅保留指定数量 返回被删除的快照 Id
+     */
+    public IReadOnlyList<Guid> PruneClipboards(
+        ClipboardOrigin origin,
+        int keep)
+    {
+        lock (_gate)
+        {
+            using var connection = Open();
+            using var transaction = connection.BeginTransaction();
+            using var select = connection.CreateCommand();
+            select.Transaction = transaction;
+            select.CommandText =
+                """
+                SELECT Id FROM clipboard_snapshots
+                WHERE Origin = $origin
+                  AND Complete = 1
+                  AND Id NOT IN (
+                      SELECT Id FROM clipboard_snapshots
+                      WHERE Origin = $origin AND Complete = 1
+                      ORDER BY CreatedAtUtc DESC, Id DESC
+                      LIMIT $keep
+                  )
+                """;
+            select.Parameters.AddWithValue("$origin", ToWire(origin));
+            select.Parameters.AddWithValue("$keep", Math.Max(1, keep));
+            var ids = new List<Guid>();
+            using (var reader = select.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    ids.Add(Guid.Parse(reader.GetString(0)));
+                }
+            }
+
+            if (ids.Count > 0)
+            {
+                using var delete = connection.CreateCommand();
+                delete.Transaction = transaction;
+                delete.CommandText =
+                    """
+                    DELETE FROM clipboard_snapshots
+                    WHERE Id IN (
+                        SELECT Id FROM clipboard_snapshots
+                        WHERE Origin = $origin
+                          AND Complete = 1
+                          AND Id NOT IN (
+                              SELECT Id FROM clipboard_snapshots
+                              WHERE Origin = $origin AND Complete = 1
+                              ORDER BY CreatedAtUtc DESC, Id DESC
+                              LIMIT $keep
+                          )
+                    )
+                    """;
+                delete.Parameters.AddWithValue("$origin", ToWire(origin));
+                delete.Parameters.AddWithValue("$keep", Math.Max(1, keep));
+                delete.ExecuteNonQuery();
+                foreach (var id in ids)
+                {
+                    using var latest = connection.CreateCommand();
+                    latest.Transaction = transaction;
+                    latest.CommandText =
+                        "DELETE FROM clipboard_latest WHERE SnapshotId = $id";
+                    latest.Parameters.AddWithValue("$id", id.ToString("D"));
+                    latest.ExecuteNonQuery();
+
+                    using var events = connection.CreateCommand();
+                    events.Transaction = transaction;
+                    events.CommandText =
+                        "DELETE FROM events WHERE Type = $type AND EntityId = $id";
+                    events.Parameters.AddWithValue("$type", EventTypes.Clipboard);
+                    events.Parameters.AddWithValue("$id", id.ToString("D"));
+                    events.ExecuteNonQuery();
+                }
+            }
+
+            transaction.Commit();
+            return ids;
         }
     }
 
@@ -371,6 +504,31 @@ public sealed class FerryDatabase : IDisposable
         {
             using var connection = Open();
             using var transaction = connection.BeginTransaction();
+            string? origin = null;
+            using (var findOrigin = connection.CreateCommand())
+            {
+                findOrigin.Transaction = transaction;
+                findOrigin.CommandText =
+                    "SELECT Origin FROM clipboard_snapshots WHERE Id = $id";
+                findOrigin.Parameters.AddWithValue("$id", id.ToString("D"));
+                origin = findOrigin.ExecuteScalar() as string;
+            }
+
+            var wasLatest = false;
+            if (origin is not null)
+            {
+                using var checkLatest = connection.CreateCommand();
+                checkLatest.Transaction = transaction;
+                checkLatest.CommandText =
+                    """
+                    SELECT 1 FROM clipboard_latest
+                    WHERE Origin = $origin AND SnapshotId = $id
+                    """;
+                checkLatest.Parameters.AddWithValue("$origin", origin);
+                checkLatest.Parameters.AddWithValue("$id", id.ToString("D"));
+                wasLatest = checkLatest.ExecuteScalar() is not null;
+            }
+
             using var latest = connection.CreateCommand();
             latest.Transaction = transaction;
             latest.CommandText = "DELETE FROM clipboard_latest WHERE SnapshotId = $id";
@@ -393,6 +551,43 @@ public sealed class FerryDatabase : IDisposable
             events.Parameters.AddWithValue("$type", EventTypes.Clipboard);
             events.Parameters.AddWithValue("$id", id.ToString("D"));
             events.ExecuteNonQuery();
+
+            if (wasLatest && origin is not null)
+            {
+                using var next = connection.CreateCommand();
+                next.Transaction = transaction;
+                next.CommandText =
+                    """
+                    SELECT Id FROM clipboard_snapshots
+                    WHERE Origin = $origin AND Complete = 1
+                    ORDER BY CreatedAtUtc DESC, CaptureSequence DESC, Id DESC
+                    LIMIT 1
+                    """;
+                next.Parameters.AddWithValue("$origin", origin);
+                var nextId = next.ExecuteScalar() as string;
+                using var restore = connection.CreateCommand();
+                restore.Transaction = transaction;
+                if (nextId is not null)
+                {
+                    restore.CommandText =
+                        """
+                        INSERT INTO clipboard_latest (Origin, SnapshotId)
+                        VALUES ($origin, $id)
+                        ON CONFLICT(Origin) DO UPDATE SET SnapshotId = excluded.SnapshotId
+                        """;
+                    restore.Parameters.AddWithValue("$origin", origin);
+                    restore.Parameters.AddWithValue("$id", nextId);
+                }
+                else
+                {
+                    restore.CommandText =
+                        "DELETE FROM clipboard_latest WHERE Origin = $origin";
+                    restore.Parameters.AddWithValue("$origin", origin);
+                }
+
+                restore.ExecuteNonQuery();
+            }
+
             transaction.Commit();
         }
     }

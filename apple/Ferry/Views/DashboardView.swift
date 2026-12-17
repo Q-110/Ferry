@@ -11,6 +11,7 @@ struct DashboardView: View {
     @State private var showSettings = false
     @State private var showPhotos = false
     @State private var showFiles = false
+    @State private var showClipboardHistory = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var previewURL: URL?
 
@@ -28,20 +29,8 @@ struct DashboardView: View {
     private var dashboardList: some View {
         List {
             connectionSection
-
-            if let message = store.operationMessage {
-                Section {
-                    Text(message)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let clipboard = store.windowsClipboard {
-                Section("剪贴板") {
-                    clipboardRow(clipboard)
-                }
-            }
-
+            messageSection
+            windowsClipboardSection
             sendSection
             transfersSection
             inboxSectionIfNeeded
@@ -60,6 +49,9 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(store: store)
+        }
+        .sheet(isPresented: $showClipboardHistory) {
+            ClipboardHistoryView(store: store)
         }
         .photosPicker(
             isPresented: $showPhotos,
@@ -80,6 +72,37 @@ struct DashboardView: View {
             handleFileSelection(result)
         }
         .quickLookPreview($previewURL)
+    }
+
+    @ViewBuilder
+    private var messageSection: some View {
+        if let message = store.operationMessage {
+            Section {
+                Text(message)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var windowsClipboardSection: some View {
+        Section {
+            if let clipboard = store.windowsClipboard {
+                clipboardRow(clipboard)
+            }
+            if !store.windowsClipboardHistory.isEmpty {
+                Button {
+                    showClipboardHistory = true
+                } label: {
+                    Label("最近复制", systemImage: "clock.arrow.circlepath")
+                }
+            }
+        } header: {
+            Label("Windows 剪贴板", systemImage: "doc.on.clipboard")
+        } footer: {
+            if store.windowsClipboard == nil {
+                Text("Windows 端复制文本或图片后，可在这里手动复制到 iPhone")
+            }
+        }
     }
 
     @ViewBuilder
@@ -135,17 +158,21 @@ struct DashboardView: View {
     }
 
     private var connectionSection: some View {
-        Section("连接") {
+        Section {
             HStack(spacing: 12) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 10, height: 10)
+                ZStack {
+                    Circle()
+                        .fill(statusColor.opacity(0.18))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "desktopcomputer")
+                        .foregroundStyle(statusColor)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.serverName.isEmpty ? "Windows" : store.serverName)
                         .font(.headline)
-                    Text(pathLabel)
+                    Label(pathLabel, systemImage: statusIcon)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(statusColor)
                 }
                 Spacer()
                 Button {
@@ -160,11 +187,13 @@ struct DashboardView: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("刷新连接")
             }
+        } header: {
+            Label("连接", systemImage: "antenna.radiowaves.left.and.right")
         }
     }
 
     private var sendSection: some View {
-        Section("发送") {
+        Section {
             PasteControlView(isEnabled: !store.isSendingInput) { providers in
                 Task {
                     await store.sendClipboard(providers: providers)
@@ -190,6 +219,10 @@ struct DashboardView: View {
             if store.isSendingClipboard || store.isSendingFiles {
                 ProgressView()
             }
+        } header: {
+            Label("发送到 Windows", systemImage: "paperplane")
+        } footer: {
+            Text("系统限制剪贴板只能在点击粘贴后读取")
         }
     }
 
@@ -288,6 +321,26 @@ struct DashboardView: View {
             return .red
         case .unpaired:
             return .gray
+        }
+    }
+
+    private var statusIcon: String {
+        switch store.phase {
+        case .online:
+            switch store.pathInfo?.kind {
+            case .direct:
+                return "bolt.horizontal.circle"
+            case .derp, .peerRelay:
+                return "arrow.triangle.branch"
+            case .unknown, nil:
+                return "questionmark.circle"
+            }
+        case .connecting:
+            return "clock"
+        case .offline:
+            return "wifi.slash"
+        case .unpaired:
+            return "link.badge.plus"
         }
     }
 

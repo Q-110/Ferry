@@ -143,7 +143,7 @@ public sealed class ClipboardCoordinator : IDisposable
                         }
 
                         await _services.Files.ReplaceClipboardImagesAsync(
-                            item.Capture.Files,
+                            [],
                             cancellationToken);
                         continue;
                     }

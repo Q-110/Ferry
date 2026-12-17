@@ -8,6 +8,9 @@
         MinHeight="680"
         Background="{StaticResource PageBackground}"
         Icon="Assets/icon.ico"
+        AllowDrop="True"
+        DragEnter="Window_DragEnter"
+        Drop="Window_Drop"
         Closing="Window_Closing"
         Closed="Window_Closed">
     <Grid Margin="28,24,28,28">
@@ -136,17 +139,38 @@
                 </Grid>
 
                 <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-                    <StackPanel>
-                        <TextBlock Text="Windows 剪贴板"
-                                   Style="{StaticResource SectionTitle}" />
-                        <TextBlock Text="{Binding ClipboardSummary}"
-                                   FontSize="17"
-                                   FontWeight="SemiBold"
-                                   Margin="0,13,0,5" />
-                        <TextBlock Text="{Binding ClipboardDetail}"
-                                   Foreground="{StaticResource MutedBrush}"
-                                   FontSize="12" />
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="42"
+                                Height="42"
+                                CornerRadius="10"
+                                Background="{StaticResource SecondaryBrush}"
+                                VerticalAlignment="Top"
+                                Margin="0,2,14,0">
+                            <TextBlock Text="📋"
+                                       FontSize="20"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Windows 剪贴板"
+                                       Style="{StaticResource SectionTitle}" />
+                            <TextBlock Text="{Binding ClipboardSummary}"
+                                       FontSize="17"
+                                       FontWeight="SemiBold"
+                                       Margin="0,10,0,5" />
+                            <TextBlock Text="{Binding ClipboardDetail}"
+                                       Foreground="{StaticResource MutedBrush}"
+                                       FontSize="12" />
+                            <TextBlock Text="复制的文本会同步到 iPhone 的剪贴板历史 由你手动复制"
+                                       Foreground="{StaticResource MutedBrush}"
+                                       FontSize="11"
+                                       Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Grid>
                 </Border>
 
                 <Border Style="{StaticResource Card}">
@@ -177,12 +201,28 @@
                                     Style="{StaticResource PrimaryButton}"
                                     Click="OpenInbox_Click" />
                         </Grid>
+                        <Border BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Background="#F8FAFF"
+                                Padding="14,10"
+                                Margin="0,10,0,10">
+                            <StackPanel>
+                                <TextBlock Text="拖放文件到这里发送"
+                                           FontWeight="SemiBold"
+                                           FontSize="13" />
+                                <TextBlock Text="复制文件不再自动发送 仅手动选择或拖入才会加入传输"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11"
+                                           Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Border>
                         <TextBlock Text="{Binding InboxDirectory}"
                                    Foreground="{StaticResource MutedBrush}"
                                    FontSize="12"
                                    TextWrapping="NoWrap"
                                    TextTrimming="CharacterEllipsis"
-                                   Margin="0,10,0,14" />
+                                   Margin="0,0,0,14" />
 
                         <ItemsControl ItemsSource="{Binding Transfers}">
                             <ItemsControl.ItemTemplate>

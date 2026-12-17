@@ -56,6 +56,17 @@ def validate_clipboard(data: dict) -> None:
         require(data["representations"][0]["sha256"] == digest, "示例文本摘要不符")
 
 
+def validate_clipboard_history(data: dict) -> None:
+    require(isinstance(data["items"], list), "items 必须是数组")
+    for item in data["items"]:
+        validate_clipboard(item)
+        if "previewText" in item:
+            require(
+                item["previewText"] is None or isinstance(item["previewText"], str),
+                "previewText 必须为字符串或 null",
+            )
+
+
 def validate_event(data: dict) -> None:
     require(isinstance(data["id"], int) and data["id"] >= 1, "事件 ID 无效")
     require(data["type"] in {"clipboard", "file"}, "事件类型无效")
@@ -104,6 +115,7 @@ VALIDATORS = {
     "status-direct.json": validate_status,
     "status-relay.json": validate_status,
     "clipboard-complete.json": validate_clipboard,
+    "clipboard-history.json": validate_clipboard_history,
     "event.json": validate_event,
     "events-response.json": lambda data: (
         require(isinstance(data["cursor"], int) and data["cursor"] >= 0, "cursor 无效"),

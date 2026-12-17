@@ -152,6 +152,44 @@ public static class FerryApi
             return Results.Ok(snapshot);
         });
 
+        api.MapGet("/clipboard/recent", (
+            HttpContext context,
+            int? limit) =>
+        {
+            var origin = ApiHttp.ReadOrigin(context);
+            var snapshots = services.Clipboard.ListRecent(
+                origin,
+                Math.Clamp(limit ?? 10, 1, 20));
+            var items = snapshots
+                .Select(snapshot => new ClipboardHistoryItem(
+                    snapshot.Id,
+                    snapshot.Origin,
+                    snapshot.CreatedAtUtc,
+                    snapshot.Complete,
+                    snapshot.SourceFileName,
+                    snapshot.Representations,
+                    services.Clipboard.GetTextPreview(snapshot.Id)))
+                .ToArray();
+            return Results.Ok(new ClipboardHistoryResponse(items));
+        });
+
+        api.MapDelete("/clipboard/{id:guid}", (
+            Guid id) =>
+        {
+            var deleted = services.Clipboard.DeleteSnapshot(
+                id,
+                ClipboardOrigin.Windows);
+            if (!deleted)
+            {
+                throw new ApiException(
+                    404,
+                    "clipboard_not_found",
+                    "Windows 剪贴板快照不存在");
+            }
+
+            return Results.NoContent();
+        });
+
         api.MapGet("/clipboard/{id:guid}", (
             Guid id) =>
         {

@@ -268,6 +268,14 @@ final class FerryKitTests: XCTestCase {
         XCTAssertEqual(clipboard.origin, .windows)
         XCTAssertEqual(clipboard.representations.first?.assetId, "text-plain")
 
+        let history: ClipboardHistoryResponse = try decode(
+            "clipboard-history.json",
+            using: decoder
+        )
+        XCTAssertEqual(history.items.count, 1)
+        XCTAssertEqual(history.items.first?.origin, .windows)
+        XCTAssertEqual(history.items.first?.previewText, "Hello Ferry!")
+
         let relayError: ApiError = try decode("error-relay-required.json", using: decoder)
         XCTAssertEqual(relayError.code, "relay_required")
 

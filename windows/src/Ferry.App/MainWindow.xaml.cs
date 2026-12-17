@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Ferry.App.Infrastructure;
@@ -79,6 +80,41 @@ public partial class MainWindow : Window
         RoutedEventArgs e)
     {
         _viewModel.ChooseInboxDirectory();
+    }
+
+    private void Window_DragEnter(
+        object sender,
+        System.Windows.DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop) &&
+            _viewModel.CanChooseFiles)
+        {
+            e.Effects = System.Windows.DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = System.Windows.DragDropEffects.None;
+        }
+
+        e.Handled = true;
+    }
+
+    private async void Window_Drop(
+        object sender,
+        System.Windows.DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        var paths = (e.Data.GetData(System.Windows.DataFormats.FileDrop) as string[])
+            ?.Where(File.Exists)
+            .ToArray();
+        if (paths is { Length: > 0 })
+        {
+            await _viewModel.EnqueueSelectedFilesAsync(paths);
+        }
     }
 
     private async void ChooseFiles_Click(

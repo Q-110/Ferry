@@ -52,9 +52,11 @@ final class AppStore: ObservableObject {
     @Published private(set) var serverName = ""
     @Published private(set) var serverURL: URL?
     @Published private(set) var windowsClipboard: ClipboardSnapshot?
+    @Published private(set) var windowsClipboardHistory: [ClipboardHistoryItem] = []
     @Published private(set) var inboxItems: [URL] = []
     @Published private(set) var isSendingClipboard = false
     @Published private(set) var isApplyingClipboard = false
+    @Published private(set) var isClearingClipboardHistory = false
     @Published private(set) var isSendingFiles = false
     @Published private(set) var notificationsEnabled: Bool
     @Published private(set) var operationMessage: String?
@@ -683,12 +685,14 @@ final class AppStore: ObservableObject {
         let activeToken = token
         do {
             let snapshot = try await client.latestClipboard(origin: .windows)
+            await refreshWindowsClipboardHistory()
             _ = clipboardCardState.observe(latestWindowsSnapshotID: snapshot.id)
             let visibleID = clipboardCardState.visibleID
             persistClipboardCardState()
             windowsClipboard = visibleID == snapshot.id ? snapshot : nil
             await noteSuccessfulRequest()
         } catch FerryAPIError.http(let status, _, _) where status == 404 {
+            await refreshWindowsClipboardHistory()
             _ = clipboardCardState.observe(latestWindowsSnapshotID: nil)
             persistClipboardCardState()
             windowsClipboard = nil
@@ -699,6 +703,115 @@ final class AppStore: ObservableObject {
                 expectedToken: activeToken
             )
         }
+    }
+
+    func refreshWindowsClipboardHistory() async {
+        guard let client else {
+            return
+        }
+        do {
+            let response = try await client.clipboardHistory(
+                origin: .windows,
+                limit: 10
+            )
+            windowsClipboardHistory = response.items
+        } catch {
+            return
+        }
+    }
+
+    func applyWindowsClipboardHistoryItem(
+        _ item: ClipboardHistoryItem
+    ) async {
+        guard let client else {
+            return
+        }
+        guard !isApplyingClipboard, !isSendingInput else {
+            return
+        }
+        isApplyingClipboard = true
+        operationMessage = nil
+        defer {
+            isApplyingClipboard = false
+        }
+        let snapshot = ClipboardSnapshot(
+            id: item.id,
+            origin: item.origin,
+            createdAtUtc: item.createdAtUtc,
+            complete: item.complete,
+            sourceFileName: item.sourceFileName,
+            representations: item.representations
+        )
+        do {
+            var allowRelay = false
+            var assets: [String: Data] = [:]
+            for representation in snapshot.representations {
+                let result = try await withRelayConsent(alreadyAllowed: allowRelay) { allow in
+                    try await client.downloadClipboardAsset(
+                        clipboardID: snapshot.id,
+                        assetID: representation.assetId,
+                        allowRelay: allow
+                    )
+                }
+                allowRelay = result.allowRelay
+                let data = result.value
+                let digest = FileFingerprintBuilder.hex(SHA256.hash(data: data))
+                guard Int64(data.count) == representation.length,
+                      digest == representation.sha256.lowercased() else {
+                    throw StoreOperationError.invalidClipboardAsset
+                }
+                assets[representation.assetId] = data
+            }
+            try ClipboardApplyService.apply(snapshot: snapshot, assets: assets)
+            await noteSuccessfulRequest()
+            operationMessage = "已复制到 iPhone 剪贴板"
+        } catch {
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func deleteWindowsClipboardHistoryItem(_ item: ClipboardHistoryItem) async {
+        guard let client else {
+            return
+        }
+        do {
+            try await client.deleteClipboard(id: item.id)
+            windowsClipboardHistory.removeAll { $0.id == item.id }
+            if windowsClipboard?.id == item.id {
+                windowsClipboard = nil
+            }
+            await noteSuccessfulRequest()
+        } catch {
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func clearWindowsClipboardHistory() async {
+        guard let client, !isClearingClipboardHistory else {
+            return
+        }
+        isClearingClipboardHistory = true
+        defer {
+            isClearingClipboardHistory = false
+        }
+        var failure: Error?
+        for item in windowsClipboardHistory {
+            do {
+                try await client.deleteClipboard(id: item.id)
+            } catch {
+                failure = error
+                break
+            }
+        }
+        if failure == nil {
+            windowsClipboardHistory = []
+            windowsClipboard = nil
+            await noteSuccessfulRequest()
+            operationMessage = "已清空 Windows 剪贴板历史"
+        } else if let failure {
+            operationMessage = failure.localizedDescription
+        }
+        await refreshWindowsClipboardHistory()
     }
 
     private func uploadClipboard(assets: [ClipboardAssetPayload]) async throws {

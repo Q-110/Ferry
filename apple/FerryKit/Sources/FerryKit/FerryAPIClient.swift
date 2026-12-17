@@ -160,6 +160,28 @@ public actor FerryAPIClient {
         )
     }
 
+    public func clipboardHistory(
+        origin: ClipboardOrigin,
+        limit: Int = 10
+    ) async throws -> ClipboardHistoryResponse {
+        try await send(
+            path: "clipboard/recent",
+            method: "GET",
+            query: [
+                URLQueryItem(name: "origin", value: origin.rawValue),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+    }
+
+    public func deleteClipboard(id: UUID) async throws {
+        try await sendEmpty(
+            path: "clipboard/\(id.uuidString)",
+            method: "DELETE",
+            timeout: 15
+        )
+    }
+
     public func clipboard(id: UUID) async throws -> ClipboardSnapshot {
         try await send(path: "clipboard/\(id.uuidString)", method: "GET")
     }

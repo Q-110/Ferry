@@ -61,7 +61,7 @@ public sealed class MainViewModelTests : IDisposable
             Assert.Contains("Windows", viewModel.ClipboardDetail);
 
             services.Runtime.ClearSystemClipboardSnapshot();
-            Assert.Equal("等待复制", viewModel.ClipboardSummary);
+            Assert.Equal("暂无复制内容", viewModel.ClipboardSummary);
         }
         finally
         {

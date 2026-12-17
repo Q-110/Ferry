@@ -135,6 +135,32 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /clipboard/recent:
+    get:
+      summary: 获取指定来源最近若干条已完成剪贴板快照 含文本预览
+      parameters:
+        - name: origin
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/ClipboardOrigin"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 10
+      responses:
+        "200":
+          description: 剪贴板历史
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClipboardHistoryResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /clipboard/{id}:
     get:
       summary: 获取剪贴板快照元数据
@@ -147,6 +173,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ClipboardSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: 删除单条 Windows 剪贴板历史快照
+      parameters:
+        - $ref: "#/components/parameters/ClipboardId"
+      responses:
+        "204":
+          description: 已删除
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -556,6 +593,37 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ClipboardRepresentation"
+    ClipboardHistoryItem:
+      type: object
+      required: [id, origin, createdAtUtc, complete, representations]
+      properties:
+        id:
+          type: string
+          format: uuid
+        origin:
+          $ref: "#/components/schemas/ClipboardOrigin"
+        createdAtUtc:
+          type: string
+          format: date-time
+        complete:
+          type: boolean
+        sourceFileName:
+          type: ["string", "null"]
+        representations:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClipboardRepresentation"
+        previewText:
+          type: ["string", "null"]
+          description: 纯文本表示的 UTF-8 预览 非文本为 null
+    ClipboardHistoryResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClipboardHistoryItem"
     Event:
       type: object
       required: [id, type, entityId, createdAtUtc]
