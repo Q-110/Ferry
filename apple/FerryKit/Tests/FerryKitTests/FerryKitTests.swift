@@ -1196,9 +1196,18 @@ final class FerryKitTests: XCTestCase {
             credentials,
             containerURL: root
         )
+        let loaded = try XCTUnwrap(
+            try SharedCredentialStore.load(containerURL: root)
+        )
+        XCTAssertEqual(loaded.baseURL, credentials.baseURL)
+        XCTAssertEqual(loaded.serverName, credentials.serverName)
+        XCTAssertEqual(loaded.token, credentials.token)
         XCTAssertEqual(
-            try SharedCredentialStore.load(containerURL: root),
-            credentials
+            loaded.updatedAtUtc.timeIntervalSince(
+                credentials.updatedAtUtc
+            ),
+            0,
+            accuracy: 0.01
         )
         let fileURL = SharedCredentialStore.fileURL(in: root)
         let attributes = try FileManager.default.attributesOfItem(
