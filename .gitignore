@@ -1,0 +1,35 @@
+# .NET
+**/bin/
+**/obj/
+windows/dist/
+*.user
+*.suo
+
+# Xcode
+apple/*.xcodeproj/
+apple/*.xcworkspace/
+apple/.build/
+DerivedData/
+*.xcuserstate
+*.xcresult
+*.xcarchive
+
+# Swift
+.build/
+.swiftpm/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Build outputs
+build/
+dist/
+installer/ChineseSimplified.isl
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

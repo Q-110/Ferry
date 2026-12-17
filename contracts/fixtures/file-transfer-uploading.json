@@ -1,0 +1,20 @@
+{
+  "id": "7f5bcbe2-a19e-402f-a55d-c38deb58a0ff",
+  "direction": "toWindows",
+  "state": "uploading",
+  "name": "holiday-original.heic",
+  "mediaType": "image/heic",
+  "length": 50331648,
+  "lastModifiedUtc": "2026-12-16T14:20:00Z",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "chunkSize": 33554432,
+  "chunkHashes": [
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  ],
+  "completedChunks": [
+    0
+  ],
+  "createdAtUtc": "2026-12-17T08:07:00Z",
+  "error": null
+}

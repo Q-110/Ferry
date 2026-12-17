@@ -1,0 +1,872 @@
+import Combine
+import CryptoKit
+import FerryKit
+import Foundation
+import PhotosUI
+import UIKit
+import UniformTypeIdentifiers
+
+enum ConnectionPhase: Equatable {
+    case unpaired
+    case connecting
+    case online
+    case offline
+}
+
+struct RelayPrompt: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+}
+
+enum StoreOperationError: LocalizedError {
+    case relayDenied
+    case noClipboardContent
+    case invalidClipboardAsset
+    case missingClient
+    case busy
+
+    var errorDescription: String? {
+        switch self {
+        case .relayDenied:
+            return "未允许中继"
+        case .noClipboardContent:
+            return "剪贴板没有可发送的内容"
+        case .invalidClipboardAsset:
+            return "剪贴板内容校验失败"
+        case .missingClient:
+            return "尚未配对"
+        case .busy:
+            return "正在发送其他内容"
+        }
+    }
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    static let shared = AppStore()
+
+    @Published private(set) var phase: ConnectionPhase = .unpaired
+    @Published private(set) var isPaired = false
+    @Published private(set) var pathInfo: PathInfo?
+    @Published private(set) var serverName = ""
+    @Published private(set) var serverURL: URL?
+    @Published private(set) var windowsClipboard: ClipboardSnapshot?
+    @Published private(set) var inboxItems: [URL] = []
+    @Published private(set) var isSendingClipboard = false
+    @Published private(set) var isApplyingClipboard = false
+    @Published private(set) var isSendingFiles = false
+    @Published private(set) var notificationsEnabled: Bool
+    @Published private(set) var operationMessage: String?
+    @Published var relayPrompt: RelayPrompt?
+
+    let coordinator = TransferCoordinator()
+    var isSendingInput: Bool {
+        isSendingClipboard || isSendingFiles
+    }
+
+    private let defaults = UserDefaults.standard
+    private var client: FerryAPIClient?
+    private var token: String?
+    private var eventTask: Task<Void, Never>?
+    private var inboxCancellable: AnyCancellable?
+    private var relayQueue: [RelayPrompt] = []
+    private var relayContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var cursor: Int64 = 0
+    private var isActive = false
+    private var isStarting = false
+    private var isProcessingSharedImports = false
+    private var pendingOpenURLs: [URL] = []
+    private var clipboardCardState = WindowsClipboardCardState()
+
+    init() {
+        notificationsEnabled = UserDefaults.standard.bool(forKey: "notificationsEnabled")
+        try? AppPaths.ensureDirectories()
+        StagingCleanupService.cleanupTransient()
+        cursor = (defaults.object(forKey: "eventCursor") as? NSNumber)?.int64Value ?? 0
+        serverName = defaults.string(forKey: "serverName") ?? ""
+        serverURL = defaults.string(forKey: "serverURL").flatMap { URL(string: $0) }
+        let persistedStaleID = defaults
+            .string(forKey: "staleWindowsClipboardID")
+            .flatMap { UUID(uuidString: $0) }
+        clipboardCardState = WindowsClipboardCardState(staleID: persistedStaleID)
+        coordinator.onRelayConsent = { [weak self] in
+            guard let self else {
+                return false
+            }
+            return await self.requestRelayConsent()
+        }
+        coordinator.onTransferCompleted = { [weak self] name, received in
+            guard let self else {
+                return
+            }
+            self.operationMessage = received ? "已接收 \(name)" : "已发送 \(name)"
+            if self.notificationsEnabled {
+                LocalNotificationService.notifyTransferCompleted(
+                    name: name,
+                    received: received
+                )
+            }
+        }
+        inboxCancellable = coordinator.$inboxRevision
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshInbox()
+                }
+            }
+    }
+
+    func start() async {
+        if client != nil, token != nil {
+            return
+        }
+        if isStarting {
+            return
+        }
+        isStarting = true
+        defer {
+            isStarting = false
+        }
+
+        let storedURL = serverURL
+            ?? defaults.string(forKey: "serverURL").flatMap { URL(string: $0) }
+        serverURL = storedURL
+        switch KeychainStore.readTokenResult() {
+        case let .found(storedToken):
+            guard let storedURL else {
+                isPaired = false
+                phase = .unpaired
+                operationMessage = "缺少 Windows 配对地址"
+                await coordinator.prepareWithoutCredentials()
+                return
+            }
+            isPaired = true
+            token = storedToken
+            operationMessage = nil
+            await activatePairing(baseURL: storedURL, token: storedToken)
+        case .notFound:
+            isPaired = false
+            phase = .unpaired
+            token = nil
+            if operationMessage == "暂时无法读取配对凭据" {
+                operationMessage = nil
+            }
+            await coordinator.prepareWithoutCredentials()
+        case .failure(_):
+            isPaired = false
+            phase = .unpaired
+            token = nil
+            operationMessage = "暂时无法读取配对凭据"
+            await coordinator.prepareWithoutCredentials()
+        }
+    }
+
+    func pair(with link: PairingLink) async {
+        let deviceID = storedDeviceID()
+        let request = PairRequest(
+            code: link.code,
+            deviceId: deviceID,
+            deviceName: String(UIDevice.current.name.prefix(80))
+        )
+        phase = .connecting
+        operationMessage = nil
+        eventTask?.cancel()
+        eventTask = nil
+        do {
+            let pairingClient = FerryAPIClient(baseURL: link.serverURL, token: nil)
+            let response = try await pairingClient.pair(request)
+            try KeychainStore.saveToken(response.token)
+            defaults.set(link.serverURL.absoluteString, forKey: "serverURL")
+            defaults.set(response.serverName, forKey: "serverName")
+            defaults.set(Int64(0), forKey: "eventCursor")
+            cursor = 0
+            clipboardCardState = WindowsClipboardCardState()
+            persistClipboardCardState()
+            serverURL = link.serverURL
+            serverName = response.serverName
+            token = response.token
+            isPaired = true
+            await coordinator.reset()
+            await activatePairing(baseURL: link.serverURL, token: response.token)
+        } catch {
+            phase = .unpaired
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func unpair() async {
+        let remoteTask: Task<Bool, Never>? = client.map { activeClient in
+            Task {
+                do {
+                    try await activeClient.unpair()
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        }
+        let localMessage = "仅本机已解除配对，请在 Windows 端撤销 Ferry 配对"
+        await clearPairing(message: localMessage)
+        let remoteSucceeded = (await remoteTask?.value) ?? false
+        if remoteSucceeded, operationMessage == localMessage {
+            operationMessage = nil
+        }
+    }
+
+    func didBecomeActive() async {
+        isActive = true
+        await start()
+        guard token != nil else {
+            refreshInbox()
+            return
+        }
+        await coordinator.setForeground(true)
+        await refreshPath()
+        await refreshWindowsClipboard()
+        do {
+            try await coordinator.refresh()
+        } catch {
+            await handleRefreshError(error)
+        }
+        refreshInbox()
+        startEventLoop()
+        await processSharedImports()
+        await flushPendingOpenURLs()
+    }
+
+    func didBecomeInactive() async {
+        isActive = false
+        eventTask?.cancel()
+        eventTask = nil
+        await coordinator.setForeground(false)
+    }
+
+    func refreshPath() async {
+        guard let client else {
+            return
+        }
+        do {
+            let path = try await client.path()
+            pathInfo = path
+            phase = .online
+            if serverName.isEmpty {
+                serverName = defaults.string(forKey: "serverName") ?? ""
+            }
+        } catch {
+            await handleRefreshError(error)
+        }
+    }
+
+    func refreshFiles() async {
+        do {
+            try await coordinator.refresh()
+        } catch {
+            await handleRefreshError(error)
+        }
+    }
+
+    func refreshInbox() {
+        try? AppPaths.ensureDirectories()
+        inboxItems = AppPaths.inboxItems()
+    }
+
+    func sendClipboard(providers: [NSItemProvider]) async {
+        guard !isSendingInput else {
+            return
+        }
+        isSendingClipboard = true
+        operationMessage = nil
+        defer {
+            isSendingClipboard = false
+        }
+
+        do {
+            let extraction = try await ClipboardExtractor.extract(from: providers)
+            guard !extraction.assets.isEmpty || !extraction.files.isEmpty else {
+                throw StoreOperationError.noClipboardContent
+            }
+            do {
+                if !extraction.assets.isEmpty {
+                    try await uploadClipboard(assets: extraction.assets)
+                }
+                for file in extraction.files {
+                    try await coordinator.send(stagedFile: file)
+                }
+                guard token != nil else {
+                    return
+                }
+                operationMessage = extraction.assets.isEmpty ? "文件已加入传输" : "剪贴板已发送"
+            } catch {
+                extraction.files.forEach(TransferStorage.cleanupImport)
+                throw error
+            }
+        } catch {
+            if token != nil {
+                operationMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func sendPhotoItems(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty, !isSendingInput else {
+            return
+        }
+        isSendingFiles = true
+        operationMessage = nil
+        defer {
+            isSendingFiles = false
+        }
+
+        var failure: Error?
+        for item in items {
+            do {
+                guard let picked = try await item.loadTransferable(type: OriginalPhotoFile.self) else {
+                    continue
+                }
+                defer {
+                    try? FileManager.default.removeItem(at: picked.url.deletingLastPathComponent())
+                }
+                let chosenType = item.supportedContentTypes.first {
+                    $0.conforms(to: .image) || $0.conforms(to: .movie)
+                }
+                let mediaType = chosenType?.preferredMIMEType
+                    ?? FileStagingService.resolveMediaType(fileName: picked.fileName)
+                var fileName = picked.fileName
+                if URL(fileURLWithPath: fileName).pathExtension.isEmpty,
+                   let extensionName = chosenType?.preferredFilenameExtension {
+                    fileName = "\(fileName).\(extensionName)"
+                }
+                let staged = try await FileStagingService.stage(
+                    sourceURL: picked.url,
+                    name: fileName,
+                    mediaType: mediaType
+                )
+                try await coordinator.send(stagedFile: staged)
+            } catch {
+                failure = error
+            }
+        }
+        guard token != nil else {
+            return
+        }
+        if let failure {
+            operationMessage = failure.localizedDescription
+        } else {
+            operationMessage = "文件已加入传输"
+        }
+    }
+
+    func sendFileURLs(_ urls: [URL]) async {
+        guard !urls.isEmpty, !isSendingInput else {
+            return
+        }
+        isSendingFiles = true
+        operationMessage = nil
+        defer {
+            isSendingFiles = false
+        }
+
+        var failure: Error?
+        for url in urls {
+            do {
+                let staged = try await FileStagingService.stage(sourceURL: url)
+                try await coordinator.send(stagedFile: staged)
+            } catch {
+                failure = error
+            }
+        }
+        guard token != nil else {
+            return
+        }
+        if let failure {
+            operationMessage = failure.localizedDescription
+        } else {
+            operationMessage = "文件已加入传输"
+        }
+    }
+
+    func applyWindowsClipboard() async {
+        guard let snapshot = windowsClipboard, let client else {
+            return
+        }
+        guard !isApplyingClipboard, !isSendingInput else {
+            return
+        }
+        isApplyingClipboard = true
+        operationMessage = nil
+        defer {
+            isApplyingClipboard = false
+        }
+
+        do {
+            var allowRelay = false
+            var assets: [String: Data] = [:]
+            for representation in snapshot.representations {
+                let result = try await withRelayConsent(alreadyAllowed: allowRelay) { allow in
+                    try await client.downloadClipboardAsset(
+                        clipboardID: snapshot.id,
+                        assetID: representation.assetId,
+                        allowRelay: allow
+                    )
+                }
+                allowRelay = result.allowRelay
+                let data = result.value
+                let digest = FileFingerprintBuilder.hex(SHA256.hash(data: data))
+                guard Int64(data.count) == representation.length,
+                      digest == representation.sha256.lowercased() else {
+                    throw StoreOperationError.invalidClipboardAsset
+                }
+                assets[representation.assetId] = data
+            }
+            try ClipboardApplyService.apply(snapshot: snapshot, assets: assets)
+            operationMessage = "已写入 iPhone 剪贴板"
+        } catch {
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func sendTextClipboard(_ text: String) async throws {
+        guard let data = text.data(using: .utf8), !data.isEmpty else {
+            return
+        }
+        guard !isSendingInput else {
+            throw StoreOperationError.busy
+        }
+        isSendingClipboard = true
+        defer {
+            isSendingClipboard = false
+        }
+        let asset = ClipboardAssetPayload(
+            assetId: "text-plain",
+            mediaType: "text/plain",
+            data: data
+        )
+        try await uploadClipboard(assets: [asset])
+        guard token != nil else {
+            return
+        }
+        operationMessage = "剪贴板已发送"
+    }
+
+    func retryTransfer(_ transferID: UUID) async {
+        operationMessage = nil
+        await coordinator.retry(transferID: transferID)
+    }
+
+    func cancelTransfer(_ transferID: UUID) async {
+        operationMessage = nil
+        await coordinator.cancel(transferID: transferID)
+    }
+
+    func deleteInboxItem(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+            refreshInbox()
+        } catch {
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func saveInboxItemToPhotos(_ url: URL) async {
+        do {
+            try await PhotoLibrarySaver.saveToPhotos(fileURL: url)
+            operationMessage = "已保存到照片"
+        } catch {
+            operationMessage = error.localizedDescription
+        }
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool) async {
+        if enabled {
+            let granted = await LocalNotificationService.requestAuthorization()
+            notificationsEnabled = granted
+            defaults.set(granted, forKey: "notificationsEnabled")
+            if !granted {
+                operationMessage = "未获得通知权限"
+            }
+        } else {
+            notificationsEnabled = false
+            defaults.set(false, forKey: "notificationsEnabled")
+        }
+    }
+
+    func report(_ error: Error) {
+        let cocoaError = error as NSError
+        if cocoaError.domain == NSCocoaErrorDomain, cocoaError.code == NSUserCancelledError {
+            return
+        }
+        operationMessage = error.localizedDescription
+    }
+
+    func handleOpenedFileURLs(_ urls: [URL]) async {
+        pendingOpenURLs.append(contentsOf: urls.filter(\.isFileURL))
+        await flushPendingOpenURLs()
+    }
+
+    func respondToRelayPrompt(allow: Bool) {
+        guard let prompt = relayPrompt else {
+            return
+        }
+        relayPrompt = nil
+        relayContinuations.removeValue(forKey: prompt.id)?.resume(returning: allow)
+        showNextRelayPrompt()
+    }
+
+    private func activatePairing(baseURL: URL, token: String) async {
+        phase = .connecting
+        let apiClient = FerryAPIClient(baseURL: baseURL, token: token)
+        client = apiClient
+        do {
+            try await coordinator.configure(
+                client: apiClient,
+                baseURL: baseURL,
+                token: token
+            )
+            phase = .online
+            await refreshPath()
+            await refreshWindowsClipboard()
+            refreshInbox()
+            if isActive {
+                await coordinator.setForeground(true)
+                startEventLoop()
+                await flushPendingOpenURLs()
+            }
+        } catch {
+            await handleRefreshError(error)
+            if isActive, token != nil {
+                startEventLoop()
+            }
+        }
+    }
+
+    private func startEventLoop() {
+        guard eventTask == nil, isActive, token != nil else {
+            return
+        }
+        eventTask = Task { [weak self] in
+            await self?.runEventLoop()
+        }
+    }
+
+    private func runEventLoop() async {
+        while !Task.isCancelled, isActive, token != nil, let client {
+            do {
+                let response = try await client.events(
+                    after: cursor,
+                    waitMilliseconds: 25_000
+                )
+                if response.cursor > cursor {
+                    cursor = response.cursor
+                    defaults.set(cursor, forKey: "eventCursor")
+                }
+                for event in response.events {
+                    await handle(event: event)
+                }
+                await refreshPath()
+                await coordinator.reconcilePendingUploadsIfNeeded()
+            } catch {
+                if Task.isCancelled {
+                    break
+                }
+                if (error as? FerryAPIError) == .unauthorized {
+                    await clearPairing(message: "配对已失效")
+                    break
+                }
+                phase = .offline
+                pathInfo = nil
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await refreshPath()
+                await coordinator.reconcilePendingUploadsIfNeeded()
+            }
+        }
+    }
+
+    private func handle(event: Event) async {
+        switch event.type {
+        case .clipboard:
+            await refreshWindowsClipboard()
+        case .file:
+            await refreshFiles()
+        }
+    }
+
+    func refreshWindowsClipboard() async {
+        guard let client else {
+            return
+        }
+        do {
+            let snapshot = try await client.latestClipboard(origin: .windows)
+            _ = clipboardCardState.observe(latestWindowsSnapshotID: snapshot.id)
+            let visibleID = clipboardCardState.visibleID
+            persistClipboardCardState()
+            windowsClipboard = visibleID == snapshot.id ? snapshot : nil
+        } catch FerryAPIError.http(let status, _, _) where status == 404 {
+            _ = clipboardCardState.observe(latestWindowsSnapshotID: nil)
+            persistClipboardCardState()
+            windowsClipboard = nil
+        } catch {
+            await handleRefreshError(error)
+        }
+    }
+
+    private func uploadClipboard(assets: [ClipboardAssetPayload]) async throws {
+        guard let client else {
+            throw StoreOperationError.missingClient
+        }
+        let previousClipboard = windowsClipboard
+        clipboardCardState.beginUpload()
+        persistClipboardCardState()
+        if windowsClipboard?.id != clipboardCardState.visibleID {
+            windowsClipboard = nil
+        }
+        do {
+            let representations = assets.map(\.representation)
+            let request = CreateClipboardRequest(
+                origin: .iphone,
+                createdAtUtc: Date(),
+                sourceFileName: nil,
+                representations: representations
+            )
+            let created = try await withRelayConsent(alreadyAllowed: false) { allow in
+                try await client.createClipboard(request, allowRelay: allow)
+            }
+            var allowRelay = created.allowRelay
+            for asset in assets {
+                let uploaded = try await withRelayConsent(alreadyAllowed: allowRelay) { allow in
+                    try await client.uploadClipboardAsset(
+                        clipboardID: created.value.id,
+                        assetID: asset.assetId,
+                        data: asset.data,
+                        allowRelay: allow
+                    )
+                }
+                allowRelay = uploaded.allowRelay
+            }
+            guard token != nil else {
+                return
+            }
+            clipboardCardState.completeUpload()
+            persistClipboardCardState()
+            if windowsClipboard?.id != clipboardCardState.visibleID {
+                windowsClipboard = nil
+            }
+            await refreshWindowsClipboard()
+        } catch {
+            if token != nil {
+                clipboardCardState.failUpload()
+                persistClipboardCardState()
+                if windowsClipboard?.id != clipboardCardState.visibleID {
+                    windowsClipboard = clipboardCardState.visibleID == previousClipboard?.id
+                        ? previousClipboard
+                        : nil
+                    if windowsClipboard == nil, clipboardCardState.visibleID != nil {
+                        await refreshWindowsClipboard()
+                    }
+                }
+            }
+            throw error
+        }
+    }
+
+    private func withRelayConsent<T>(
+        alreadyAllowed: Bool,
+        _ operation: (Bool) async throws -> T
+    ) async throws -> (value: T, allowRelay: Bool) {
+        do {
+            return (try await operation(alreadyAllowed), alreadyAllowed)
+        } catch FerryAPIError.relayRequired {
+            guard await requestRelayConsent() else {
+                throw StoreOperationError.relayDenied
+            }
+            return (try await operation(true), true)
+        }
+    }
+
+    private func requestRelayConsent() async -> Bool {
+        let prompt = RelayPrompt(message: relayPromptMessage())
+        return await withCheckedContinuation { continuation in
+            relayContinuations[prompt.id] = continuation
+            relayQueue.append(prompt)
+            showNextRelayPrompt()
+        }
+    }
+
+    private func showNextRelayPrompt() {
+        guard relayPrompt == nil, !relayQueue.isEmpty else {
+            return
+        }
+        relayPrompt = relayQueue.removeFirst()
+    }
+
+    private func relayPromptMessage() -> String {
+        switch pathInfo?.kind {
+        case .derp:
+            return "当前连接经由 DERP 中继，是否允许本次传输继续？"
+        case .peerRelay:
+            return "当前连接经由 Peer Relay，是否允许本次传输继续？"
+        default:
+            return "当前无法确认 Tailscale 直连，是否允许本次传输继续？"
+        }
+    }
+
+    private func processSharedImports() async {
+        guard !isProcessingSharedImports,
+              let container = SharedStaging.containerURL() else {
+            return
+        }
+        isProcessingSharedImports = true
+        defer {
+            isProcessingSharedImports = false
+        }
+        StagingCleanupService.cleanupTransient()
+
+        let pendingRoot = SharedStaging.pendingRootURL(in: container)
+        let pendingURLs = (try? FileManager.default.contentsOfDirectory(
+            at: pendingRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        for sourceBatch in pendingURLs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            do {
+                let localBatch = AppPaths.sharedImports
+                    .appendingPathComponent(sourceBatch.lastPathComponent, isDirectory: true)
+                if !FileManager.default.fileExists(atPath: localBatch.path) {
+                    try moveDirectory(from: sourceBatch, to: localBatch)
+                } else {
+                    try? FileManager.default.removeItem(at: sourceBatch)
+                }
+            } catch {
+                if token != nil {
+                    operationMessage = error.localizedDescription
+                }
+            }
+        }
+
+        let localBatches = (try? FileManager.default.contentsOfDirectory(
+            at: AppPaths.sharedImports,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        for localBatch in localBatches.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            do {
+                try await processSharedBatch(at: localBatch)
+                try? FileManager.default.removeItem(at: localBatch)
+            } catch {
+                if token != nil {
+                    operationMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func flushPendingOpenURLs() async {
+        while isActive, token != nil, !pendingOpenURLs.isEmpty, !isSendingInput {
+            let urls = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            await sendFileURLs(urls)
+        }
+    }
+
+    private func processSharedBatch(at batchURL: URL) async throws {
+        let manifestData = try Data(contentsOf: SharedStaging.manifestURL(in: batchURL))
+        let batch = try FerryJSON.decoder().decode(ShareBatch.self, from: manifestData)
+        let completedURL = SharedStaging.completedURL(in: batchURL)
+        let completedValues: [String] = (try? Data(contentsOf: completedURL))
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) }
+            ?? []
+        var completed = Set(completedValues)
+
+        for item in batch.items where !completed.contains(item.id.uuidString) {
+            switch item.kind {
+            case .text:
+                if let text = item.text {
+                    try await sendTextClipboard(text)
+                }
+            case .image, .video, .file:
+                guard let relativePath = item.relativePath else {
+                    continue
+                }
+                let base = batchURL.standardizedFileURL
+                let candidate = base.appendingPathComponent(relativePath).standardizedFileURL
+                guard candidate.path.hasPrefix(base.path + "/") else {
+                    throw StoreOperationError.invalidClipboardAsset
+                }
+                let staged = try await FileStagingService.stage(
+                    sourceURL: candidate,
+                    name: item.fileName ?? candidate.lastPathComponent,
+                    mediaType: item.mediaType
+                )
+                try await coordinator.send(stagedFile: staged)
+            }
+            completed.insert(item.id.uuidString)
+            let data = try JSONEncoder().encode(Array(completed))
+            try data.write(to: completedURL, options: .atomic)
+        }
+    }
+
+    private func moveDirectory(from source: URL, to destination: URL) throws {
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            try FileManager.default.copyItem(at: source, to: destination)
+            try FileManager.default.removeItem(at: source)
+        }
+    }
+
+    private func handleRefreshError(_ error: Error) async {
+        if (error as? FerryAPIError) == .unauthorized {
+            await clearPairing(message: "配对已失效")
+            return
+        }
+        phase = .offline
+        pathInfo = nil
+    }
+
+    private func clearPairing(message: String?) async {
+        eventTask?.cancel()
+        eventTask = nil
+        await coordinator.reset()
+        KeychainStore.deleteToken()
+        defaults.removeObject(forKey: "serverURL")
+        defaults.removeObject(forKey: "serverName")
+        defaults.set(Int64(0), forKey: "eventCursor")
+        client = nil
+        token = nil
+        serverURL = nil
+        serverName = ""
+        windowsClipboard = nil
+        clipboardCardState = WindowsClipboardCardState()
+        persistClipboardCardState()
+        pathInfo = nil
+        cursor = 0
+        phase = .unpaired
+        isPaired = false
+        operationMessage = message
+        relayQueue.removeAll()
+        relayPrompt = nil
+        let waiters = relayContinuations
+        relayContinuations.removeAll()
+        waiters.values.forEach { $0.resume(returning: false) }
+    }
+
+    private func persistClipboardCardState() {
+        if let staleID = clipboardCardState.staleID {
+            defaults.set(staleID.uuidString, forKey: "staleWindowsClipboardID")
+        } else {
+            defaults.removeObject(forKey: "staleWindowsClipboardID")
+        }
+    }
+
+    private func storedDeviceID() -> UUID {
+        if let value = defaults.string(forKey: "deviceID"), let id = UUID(uuidString: value) {
+            return id
+        }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: "deviceID")
+        return id
+    }
+}

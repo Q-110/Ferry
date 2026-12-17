@@ -1,0 +1,15 @@
+{
+  "id": "183e8cc6-b461-42a4-b772-4d36627adac3",
+  "origin": "windows",
+  "createdAtUtc": "2026-12-17T08:06:00Z",
+  "complete": true,
+  "sourceFileName": null,
+  "representations": [
+    {
+      "assetId": "text-plain",
+      "mediaType": "text/plain",
+      "length": 12,
+      "sha256": "f94e72022d341053b3f705ee54602bb13561d81dbca227ca71944ff4beca4b17"
+    }
+  ]
+}

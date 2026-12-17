@@ -1,0 +1,11 @@
+{
+  "cursor": 42,
+  "events": [
+    {
+      "id": 42,
+      "type": "clipboard",
+      "entityId": "183e8cc6-b461-42a4-b772-4d36627adac3",
+      "createdAtUtc": "2026-12-17T08:06:01Z"
+    }
+  ]
+}

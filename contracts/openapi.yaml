@@ -1,0 +1,689 @@
+openapi: 3.1.0
+info:
+  title: Ferry API
+  version: 1.0.0
+  description: Windows 常驻端与 iPhone 客户端之间的 Tailscale 内 HTTPS 协议
+servers:
+  - url: https://{host}:47820/api/v1
+    variables:
+      host:
+        default: ferry-pc.example-tailnet.ts.net
+        description: Windows 节点的 MagicDNS 名称
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: 未认证存活检查
+      responses:
+        "200":
+          description: 服务在线
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /pair:
+    post:
+      security: []
+      summary: 用一次性配对码换取设备令牌
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PairRequest"
+      responses:
+        "200":
+          description: 配对成功 新令牌替换旧设备
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PairResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /unpair:
+    post:
+      summary: 解除当前配对
+      responses:
+        "204":
+          description: 已解除配对
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /path:
+    get:
+      summary: 查询当前请求设备到 Windows 节点的 Tailscale 路径
+      responses:
+        "200":
+          description: 路径状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /events:
+    get:
+      summary: 长轮询增量事件
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: waitMs
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 30000
+            default: 25000
+      responses:
+        "200":
+          description: 当前游标之后的事件 超时返回空数组
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /clipboard:
+    post:
+      summary: 创建剪贴板快照元数据 随后再上传各表示
+      parameters:
+        - $ref: "#/components/parameters/AllowRelay"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClipboardRequest"
+      responses:
+        "201":
+          description: 已创建待上传快照
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClipboardSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+  /clipboard/latest:
+    get:
+      summary: 获取指定来源最新已完成剪贴板快照
+      parameters:
+        - name: origin
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/ClipboardOrigin"
+      responses:
+        "200":
+          description: 最新快照
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClipboardSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /clipboard/{id}:
+    get:
+      summary: 获取剪贴板快照元数据
+      parameters:
+        - $ref: "#/components/parameters/ClipboardId"
+      responses:
+        "200":
+          description: 快照元数据
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClipboardSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /clipboard/{id}/assets/{assetId}:
+    put:
+      summary: 上传单个剪贴板原始表示
+      parameters:
+        - $ref: "#/components/parameters/ClipboardId"
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9-]{1,64}$"
+        - $ref: "#/components/parameters/AllowRelay"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: 上传已校验 幂等重复提交返回同一快照
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClipboardSnapshot"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+    get:
+      summary: 下载剪贴板原始表示
+      parameters:
+        - $ref: "#/components/parameters/ClipboardId"
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9-]{1,64}$"
+        - $ref: "#/components/parameters/AllowRelay"
+      responses:
+        "200":
+          description: 原始表示字节
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+  /files:
+    get:
+      summary: 列出当前配对下的文件传输
+      responses:
+        "200":
+          description: 文件传输列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: 创建文件传输清单
+      parameters:
+        - $ref: "#/components/parameters/AllowRelay"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFileRequest"
+      responses:
+        "201":
+          description: 已创建传输
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileTransfer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+        "507":
+          $ref: "#/components/responses/InsufficientStorage"
+  /files/{id}:
+    get:
+      summary: 获取传输清单和已完成分块
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+      responses:
+        "200":
+          description: 传输状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileTransfer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: 移除已接收文件或撤销未完成的 Windows 发件项
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+      responses:
+        "204":
+          description: 已移除
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /files/{id}/chunks/{index}:
+    put:
+      summary: 上传一个原始分块
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+        - $ref: "#/components/parameters/ChunkIndex"
+        - $ref: "#/components/parameters/AllowRelay"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: 分块已校验 重复提交结果一致
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileTransfer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+        "507":
+          $ref: "#/components/responses/InsufficientStorage"
+    get:
+      summary: 下载一个原始分块
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+        - $ref: "#/components/parameters/ChunkIndex"
+        - $ref: "#/components/parameters/AllowRelay"
+      responses:
+        "200":
+          description: 原始分块
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+  /files/{id}/complete:
+    post:
+      summary: 幂等触发整文件校验和原子落盘
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+        - $ref: "#/components/parameters/AllowRelay"
+      responses:
+        "200":
+          description: 已完成传输
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileTransfer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RelayRequired"
+        "422":
+          description: 分块不齐或整文件摘要不符
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /files/{id}/cancel:
+    post:
+      summary: 取消传输并清理临时分块
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+      responses:
+        "200":
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileTransfer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    AllowRelay:
+      name: allowRelay
+      in: query
+      description: 用户已明确同意本次操作经中继传输
+      schema:
+        type: boolean
+        default: false
+    ClipboardId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    FileId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ChunkIndex:
+      name: index
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    BadRequest:
+      description: 请求无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    Unauthorized:
+      description: 未配对或令牌无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    RelayRequired:
+      description: 当前路径不能确认直连 需要用户允许本次中继
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    PayloadTooLarge:
+      description: 请求或剪贴板表示超过协议上限 超大内容走文件通道
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    InsufficientStorage:
+      description: 接收端可用空间不足
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, serverName, version]
+      properties:
+        status:
+          const: ok
+        serverName:
+          type: string
+        version:
+          type: string
+    PairRequest:
+      type: object
+      required: [code, deviceId, deviceName]
+      properties:
+        code:
+          type: string
+          minLength: 8
+          maxLength: 8
+        deviceId:
+          type: string
+          format: uuid
+        deviceName:
+          type: string
+          minLength: 1
+          maxLength: 80
+    PairResponse:
+      type: object
+      required: [token, serverId, serverName, pairedAtUtc]
+      properties:
+        token:
+          type: string
+        serverId:
+          type: string
+          format: uuid
+        serverName:
+          type: string
+        pairedAtUtc:
+          type: string
+          format: date-time
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    PathKind:
+      type: string
+      enum: [direct, derp, peerRelay, unknown]
+    PathInfo:
+      type: object
+      required: [kind, checkedAtUtc]
+      properties:
+        kind:
+          $ref: "#/components/schemas/PathKind"
+        relay:
+          type: ["string", "null"]
+        checkedAtUtc:
+          type: string
+          format: date-time
+    ClipboardOrigin:
+      type: string
+      enum: [windows, iphone]
+    ClipboardRepresentation:
+      type: object
+      required: [assetId, mediaType, length, sha256]
+      properties:
+        assetId:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        mediaType:
+          type: string
+        length:
+          type: integer
+          format: int64
+          minimum: 0
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    CreateClipboardRequest:
+      type: object
+      required: [origin, createdAtUtc, representations]
+      properties:
+        origin:
+          $ref: "#/components/schemas/ClipboardOrigin"
+        createdAtUtc:
+          type: string
+          format: date-time
+        sourceFileName:
+          type: ["string", "null"]
+        representations:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ClipboardRepresentation"
+    ClipboardSnapshot:
+      type: object
+      required: [id, origin, createdAtUtc, complete, representations]
+      properties:
+        id:
+          type: string
+          format: uuid
+        origin:
+          $ref: "#/components/schemas/ClipboardOrigin"
+        createdAtUtc:
+          type: string
+          format: date-time
+        complete:
+          type: boolean
+        sourceFileName:
+          type: ["string", "null"]
+        representations:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClipboardRepresentation"
+    Event:
+      type: object
+      required: [id, type, entityId, createdAtUtc]
+      properties:
+        id:
+          type: integer
+          format: int64
+        type:
+          type: string
+          enum: [clipboard, file]
+        entityId:
+          type: string
+          format: uuid
+        createdAtUtc:
+          type: string
+          format: date-time
+    EventsResponse:
+      type: object
+      required: [cursor, events]
+      properties:
+        cursor:
+          type: integer
+          format: int64
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+    TransferDirection:
+      type: string
+      enum: [toWindows, toiPhone]
+    TransferState:
+      type: string
+      enum: [uploading, ready, completed, canceled, failed]
+    CreateFileRequest:
+      type: object
+      required:
+        - direction
+        - name
+        - mediaType
+        - length
+        - lastModifiedUtc
+        - sha256
+        - chunkSize
+        - chunkHashes
+      properties:
+        direction:
+          $ref: "#/components/schemas/TransferDirection"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        mediaType:
+          type: string
+          default: application/octet-stream
+        length:
+          type: integer
+          format: int64
+          minimum: 0
+        lastModifiedUtc:
+          type: string
+          format: date-time
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        chunkSize:
+          type: integer
+          minimum: 1
+          maximum: 67108864
+        chunkHashes:
+          type: array
+          items:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+    FileTransfer:
+      type: object
+      required:
+        - id
+        - direction
+        - state
+        - name
+        - mediaType
+        - length
+        - lastModifiedUtc
+        - sha256
+        - chunkSize
+        - chunkHashes
+        - completedChunks
+        - createdAtUtc
+      properties:
+        id:
+          type: string
+          format: uuid
+        direction:
+          $ref: "#/components/schemas/TransferDirection"
+        state:
+          $ref: "#/components/schemas/TransferState"
+        name:
+          type: string
+        mediaType:
+          type: string
+        length:
+          type: integer
+          format: int64
+        lastModifiedUtc:
+          type: string
+          format: date-time
+        sha256:
+          type: string
+        chunkSize:
+          type: integer
+        chunkHashes:
+          type: array
+          items:
+            type: string
+        completedChunks:
+          type: array
+          items:
+            type: integer
+        createdAtUtc:
+          type: string
+          format: date-time
+        error:
+          type: ["string", "null"]
+    FileListResponse:
+      type: object
+      required: [transfers]
+      properties:
+        transfers:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileTransfer"

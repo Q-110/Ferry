@@ -1,0 +1,137 @@
+name: Ferry CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows 安装包
+    runs-on: windows-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 校验协议样例
+        run: python scripts/verify-contracts.py
+
+      - name: 还原依赖
+        run: dotnet restore windows/Ferry.Windows.sln
+
+      - name: 构建并运行核心测试
+        run: dotnet test windows/Ferry.Windows.sln -c Release --no-restore
+
+      - name: 发布自包含 Windows 应用
+        run: >
+          dotnet publish windows/src/Ferry.App/Ferry.App.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -o windows/dist/publish/win-x64
+
+      - name: 打包便携版
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Compress-Archive -Path windows/dist/publish/win-x64/* -DestinationPath dist/Ferry-Portable-win-x64.zip -Force
+
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: choco install innosetup --version=6.7.1 --no-progress -y
+
+      - name: 准备 Inno Setup 中文语言文件
+        run: python scripts/prepare-inno-language.py
+
+      - name: 生成 Windows 安装程序
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            throw "未找到 ISCC.exe"
+          }
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+') {
+            $version = "1.0.0"
+          }
+          & $iscc "installer/Ferry.iss" "/DAppVersion=$version"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: 上传 Windows 工件
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferry-windows
+          if-no-files-found: error
+          path: |
+            dist/Ferry-Setup-x64.exe
+            dist/Ferry-Portable-win-x64.zip
+
+  ios:
+    name: iPhone 安装包
+    runs-on: macos-15
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装图标工具
+        run: python -m pip install pillow
+
+      - name: 校验协议样例
+        run: python scripts/verify-contracts.py
+
+      - name: 生成 iOS 图标
+        run: >
+          python scripts/prepare-icons.py
+          --ios-output apple/Ferry/Assets.xcassets/AppIcon.appiconset
+          --extension-output apple/FerryShare/Assets.xcassets/AppIcon.appiconset
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 运行 Swift 核心测试
+        run: swift test --package-path apple/FerryKit
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate --spec apple/project.yml
+
+      - name: 构建稳定版未签名 IPA
+        run: bash scripts/build-ios-unsigned.sh Ferry-Stable dist/Ferry-Stable-unsigned.ipa
+
+      - name: 构建分享扩展实验版未签名 IPA
+        run: bash scripts/build-ios-unsigned.sh Ferry-Share dist/Ferry-Share-unsigned.ipa
+
+      - name: 上传 iPhone 工件
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferry-ios
+          if-no-files-found: error
+          path: |
+            dist/Ferry-Stable-unsigned.ipa
+            dist/Ferry-Share-unsigned.ipa

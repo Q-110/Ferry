@@ -1,0 +1,18 @@
+{
+  "id": "17b2a604-d070-4817-9e83-9c4977008a91",
+  "direction": "toiPhone",
+  "state": "ready",
+  "name": "vacation-4k.mov",
+  "mediaType": "video/quicktime",
+  "length": 41943040,
+  "lastModifiedUtc": "2026-12-15T10:00:00Z",
+  "sha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+  "chunkSize": 33554432,
+  "chunkHashes": [
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222222222222222222222222222"
+  ],
+  "completedChunks": [],
+  "createdAtUtc": "2026-12-17T08:08:00Z",
+  "error": null
+}

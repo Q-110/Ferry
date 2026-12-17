@@ -1,0 +1,36 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ferry.Core", "src\Ferry.Core\Ferry.Core.csproj", "{A9CCD495-D486-43B8-B6EA-29D69E61FA6C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ferry.App", "src\Ferry.App\Ferry.App.csproj", "{D5785CC1-535B-4C0D-92FB-8DF1694251B6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ferry.Core.Tests", "tests\Ferry.Core.Tests\Ferry.Core.Tests.csproj", "{B8F4EA66-C905-4F33-93E1-EDD49C428D3D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ferry.App.Tests", "tests\Ferry.App.Tests\Ferry.App.Tests.csproj", "{1FB4F5B2-0D07-4779-859D-79D2B4D0E339}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A9CCD495-D486-43B8-B6EA-29D69E61FA6C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A9CCD495-D486-43B8-B6EA-29D69E61FA6C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A9CCD495-D486-43B8-B6EA-29D69E61FA6C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A9CCD495-D486-43B8-B6EA-29D69E61FA6C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D5785CC1-535B-4C0D-92FB-8DF1694251B6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D5785CC1-535B-4C0D-92FB-8DF1694251B6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D5785CC1-535B-4C0D-92FB-8DF1694251B6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D5785CC1-535B-4C0D-92FB-8DF1694251B6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B8F4EA66-C905-4F33-93E1-EDD49C428D3D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B8F4EA66-C905-4F33-93E1-EDD49C428D3D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B8F4EA66-C905-4F33-93E1-EDD49C428D3D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B8F4EA66-C905-4F33-93E1-EDD49C428D3D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1FB4F5B2-0D07-4779-859D-79D2B4D0E339}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1FB4F5B2-0D07-4779-859D-79D2B4D0E339}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1FB4F5B2-0D07-4779-859D-79D2B4D0E339}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1FB4F5B2-0D07-4779-859D-79D2B4D0E339}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

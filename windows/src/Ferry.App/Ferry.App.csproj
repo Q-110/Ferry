@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>Ferry</AssemblyName>
+    <RootNamespace>Ferry.App</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>Ferry</Product>
+    <AssemblyTitle>Ferry</AssemblyTitle>
+    <Description>Windows 10 与 iPhone 的 Tailscale 无损双向流转</Description>
+    <ApplicationIcon>..\..\..\icon\icon.ico</ApplicationIcon>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\Ferry.Core\Ferry.Core.csproj" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="..\..\..\icon\icon.ico" Link="Assets\icon.ico" />
+  </ItemGroup>
+</Project>

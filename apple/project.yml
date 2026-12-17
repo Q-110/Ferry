@@ -1,0 +1,98 @@
+name: Ferry
+options:
+  bundleIdPrefix: com.ferry
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+packages:
+  FerryKit:
+    path: FerryKit
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ONLY_ACTIVE_ARCH: "YES"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Ferry:
+    type: application
+    platform: iOS
+    sources:
+      - path: Ferry
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: FerryKit
+    settings:
+      base:
+        PRODUCT_NAME: Ferry
+        PRODUCT_BUNDLE_IDENTIFIER: com.ferry.ios
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: Ferry/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_MACCATALYST: "NO"
+  FerryShareHost:
+    type: application
+    platform: iOS
+    sources:
+      - path: Ferry
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: FerryKit
+      - target: FerryShare
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: Ferry
+        PRODUCT_BUNDLE_IDENTIFIER: com.ferry.ios
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: Ferry/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: Config/Ferry-ShareHost.entitlements
+        SUPPORTS_MACCATALYST: "NO"
+  FerryShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FerryShare
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: FerryKit
+    settings:
+      base:
+        PRODUCT_NAME: FerryShare
+        PRODUCT_BUNDLE_IDENTIFIER: com.ferry.ios.share
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: FerryShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/FerryShare.entitlements
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: "YES"
+schemes:
+  Ferry-Stable:
+    build:
+      targets:
+        Ferry: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  Ferry-Share:
+    build:
+      targets:
+        FerryShareHost: all
+    run:
+      config: Debug
+    archive:
+      config: Release
