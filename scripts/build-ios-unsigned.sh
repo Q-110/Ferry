@@ -36,10 +36,46 @@ if [[ -z "$app_path" ]]; then
   exit 1
 fi
 
-if [[ -d "$app_path/PlugIns/FerryShare.appex" ]]; then
-  echo "Ferry 不应包含分享扩展" >&2
+extension_path="$app_path/PlugIns/FerryShare.appex"
+if [[ ! -d "$extension_path" ]]; then
+  echo "归档中未找到 FerryShare.appex" >&2
   exit 1
 fi
+
+host_entitlements="$root/apple/Config/Ferry.entitlements"
+extension_entitlements="$root/apple/Config/FerryShare.entitlements"
+for entitlement in "$host_entitlements" "$extension_entitlements"; do
+  if [[ ! -f "$entitlement" ]]; then
+    echo "缺少 entitlements 文件: $entitlement" >&2
+    exit 1
+  fi
+done
+
+verify_share_entitlements() {
+  local target="$1"
+  local dumped
+  dumped="$(codesign -d --entitlements :- "$target" 2>&1)"
+  if ! grep -Fq 'com.apple.security.application-groups' <<<"$dumped" \
+    || ! grep -Fq 'group.com.ferry.ios' <<<"$dumped"; then
+    echo "App Group entitlement 未写入 $target" >&2
+    exit 1
+  fi
+}
+
+codesign \
+  --force \
+  --sign - \
+  --timestamp=none \
+  --entitlements "$extension_entitlements" \
+  "$extension_path"
+codesign \
+  --force \
+  --sign - \
+  --timestamp=none \
+  --entitlements "$host_entitlements" \
+  "$app_path"
+verify_share_entitlements "$extension_path"
+verify_share_entitlements "$app_path"
 
 mkdir -p "$stage/Payload"
 cp -R "$app_path" "$stage/Payload/Ferry.app"

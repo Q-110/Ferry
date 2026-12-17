@@ -17,7 +17,7 @@ Windows（托盘程序、Kestrel、剪贴板监听）
 ```
 
 - Windows 到 iPhone：Windows 自动捕获最新剪贴板或复制文件，也可点击“选择文件”主动多选发送；iPhone 打开 Ferry 后自动接收。剪贴板文本和位图只保留最近一次复制；剪贴板复制的图片可以进入 Ferry 文件区，但新的剪贴板内容会替换之前尚未完成的剪贴板图片项。主动选择的文件、其他普通文件保留各自传输队列。文件行支持取消或移除。手机端剪贴板只有在用户点击后才写入，文件进入 Ferry 的“文件”收件箱。
-- iPhone 到 Windows：用户点击系统粘贴控件发送剪贴板，或通过 Ferry 内的“照片或视频”和“文件”按钮发送。Windows 收到后写入剪贴板或收件目录。
+- iPhone 到 Windows：用户点击系统粘贴控件发送剪贴板，或通过 Ferry 内的“照片或视频”和“文件”按钮发送；照片、视频和文件也可以从系统分享菜单选择 Ferry 直接发送。扩展关闭或系统挂起后，主 App 下次打开会继续尚未完成的分享。Windows 收到后写入剪贴板或收件目录。
 - 文件固定按 `32 MiB` 分块，最多同时处理四块；每块和整文件均校验 SHA-256，完成后才原子落盘。不缩放、不转码，也不通过 JSON 或 Base64 传输文件正文。
 - 单个剪贴板表示上限为 `64 MiB`，单快照总上限为 `128 MiB`；超限内容改走文件通道。
 - 创建或推进载荷前会检查 Tailscale 路径。检测到 `derp`、`peerRelay` 或 `unknown` 时，服务端返回 `relay_required`，iPhone 必须获得用户对本次传输的中继许可。
@@ -35,7 +35,7 @@ Ferry 不内嵌第二套 VPN，不申请远程推送能力，也不依赖任何�
 
 ## Windows 安装
 
-CI 产出两个文件：
+Windows CI 产出两个文件：
 
 - `Ferry-Setup-x64.exe`：当前用户目录安装，添加开始菜单快捷方式和默认登录启动项，并通过一次独立的 UAC 提权只添加 `Ferry.exe` 的 TCP `47820` 入站规则。
 - `Ferry-Portable-win-x64.zip`：自包含便携版，解压即可运行；未由安装器添加防火墙规则。
@@ -44,9 +44,11 @@ CI 产出两个文件：
 
 ## iPhone 安装
 
-CI 只产出一个 `Ferry-unsigned.ipa`，交给 SideStore 签名安装。它只包含主 App，不含分享扩展、App Group 或额外 entitlements。
+CI 只产出一个 `Ferry-unsigned.ipa`，交给 SideStore 签名安装。它始终包含主 App 和 `FerryShare` 分享扩展，宿主与扩展共享 `group.com.ferry.ios` 并按 App Group entitlement 做 ad-hoc 签名。
 
-免费 Apple ID 的个人签名通常七天到期，并受最多三个应用等限制。Ferry 与 SideStore 占两个名额；不再使用系统分享扩展，照片和视频通过 Ferry 内的“照片或视频”按钮发送。SideStore 刷新可能中断传输。未在本仓库的当前环境进行真机安装验证。
+免费 Apple ID 的个人签名通常七天到期，并受最多三个应用等限制。SideStore、Ferry 主 App 和分享扩展共占三个签名名额，无法再添加第四个免费侧载 App。SideStore 刷新可能中断传输；扩展和 App Group 在目标设备上的重签兼容性需真机验证。未在本仓库的当前环境完成真机安装验证。
+
+在照片 App 或文件 App 的分享页滑到“更多”，将 Ferry 加入收藏或移到前面；系统会分别保存不同来源 App 的分享顺序。主 App 配对后会把服务器地址和令牌存入受完整文件保护并排除备份的 App Group 凭据文件。扩展没有凭据时会保存本次附件并提示打开 Ferry 完成配对。
 
 ## 首次配对
 
@@ -54,13 +56,15 @@ CI 只产出一个 `Ferry-unsigned.ipa`，交给 SideStore 签名安装。它只
 2. iPhone 打开 Ferry 扫描二维码，或在配对页粘贴 `ferry://pair?url=...&code=...`。
 3. 八位配对码五分钟内有效且只能使用一次。新配对会立即替换旧设备和旧令牌。
 4. 成功后可查看直连状态、点击系统粘贴控件发送剪贴板、选择照片和视频，或从“文件”选择任意文件。
+5. 从系统分享菜单选择 Ferry 后，扩展会立即上传原始附件；发送完成可直接关闭分享页，提前关闭则下次打开 Ferry 时继续发送。
 
 二维码和接口地址只指向 Windows 的 MagicDNS 名称。服务只绑定 Tailscale 地址；即使防火墙规则允许该程序端口，局域网或公网地址也不会监听。
 
 ## 后台与无损边界
 
 - iPhone 普通 App 不能常驻后台监听系统剪贴板、文件变化或 Windows 推送。新内容在下次打开 Ferry 时可见；后台 `URLSession` 负责恢复用户已经发起的传输。
-- 手机复制内容后仍须点击 Ferry 中的系统“粘贴”控件触发发送；iOS 不允许普通 App 在后台自动读取剪贴板。系统分享菜单不包含 Ferry，图片和视频从 Ferry 内选择。
+- 手机复制内容后仍须点击 Ferry 中的系统“粘贴”控件触发发送；iOS 不允许普通 App 在后台自动读取剪贴板。系统分享只有用户主动选择 Ferry 后才会发送对应内容。
+- 分享扩展在页面存活期间直接上传；页面被关闭后不保证继续获得运行时间，未完成的分块由主 App 启动或回前台后续传，并避免重复生成副本。中继需要许可时，扩展会保留待发送项并由主 App 询问是否允许。
 - Windows 关闭或休眠时手机无法取得新内容。Tailscale 直连也受 Wi-Fi、蜂窝网络与 NAT 影响；无法直连时可显式许可 DERP 或 Peer Relay，中继吞吐量不由 Ferry 保证。
 - iPhone 收件目录位于“我的 iPhone → Ferry → Received”，不使用系统保留的 `Documents/Inbox`。文件先校验并移入收件目录，再确认传输完成；离线或重启后只补确认，不重复生成副本。
 - “无损”指 Ferry 不改变取得的原始文件字节。若源应用已经压缩、重编码，或只向剪贴板提供解码后的位图，原始文件无法由 Ferry 还原。
@@ -85,7 +89,7 @@ xcodegen generate --spec apple/project.yml
 bash scripts/build-ios-unsigned.sh dist/Ferry-unsigned.ipa
 ```
 
-GitHub Actions 的 `Ferry CI` 会运行协议样例校验、Windows 与 Swift 核心测试，并上传 Windows 安装包、便携包和唯一的未签名 `Ferry-unsigned.ipa`。构建不会注入 Apple 签名证书，也不需要 Apple 或 Tailscale 密钥。
+GitHub Actions 的 `Ferry CI` 会运行协议样例校验、Windows 与 Swift 核心测试，并上传 Windows 安装包、便携包和唯一的 `Ferry-unsigned.ipa`。iPhone 包在打包前为扩展与宿主写入 App Group entitlement 并做 ad-hoc 签名，再由 SideStore 重签；构建不会注入 Apple 签名证书，也不需要 Apple 或 Tailscale 密钥。
 
 ## 目录
 
@@ -94,6 +98,7 @@ GitHub Actions 的 `Ferry CI` 会运行协议样例校验、Windows 与 Swift �
 - `windows/`：.NET 10 WPF 应用、核心库和 xUnit 测试
 - `apple/FerryKit/`：Swift 协议模型、哈希与分块核心
 - `apple/Ferry/`：SwiftUI 主应用
+- `apple/FerryShare/`：系统分享扩展
 - `installer/Ferry.iss`：Inno Setup 安装脚本
 - `scripts/`：图标、契约校验与未签名 IPA 打包工具
 - `.github/workflows/ci.yml`：Windows 与 iPhone 构建流水线

@@ -1181,6 +1181,435 @@ final class FerryKitTests: XCTestCase {
         )
     }
 
+    func testSharedCredentialsAreProtectedAndCleared() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let credentials = SharedPairingCredentials(
+            baseURL: URL(string: "https://ferry.test.ts.net:47820")!,
+            serverName: "Ferry PC",
+            token: String(repeating: "t", count: 8)
+        )
+
+        try SharedCredentialStore.save(
+            credentials,
+            containerURL: root
+        )
+        XCTAssertEqual(
+            try SharedCredentialStore.load(containerURL: root),
+            credentials
+        )
+        let fileURL = SharedCredentialStore.fileURL(in: root)
+        let attributes = try FileManager.default.attributesOfItem(
+            atPath: fileURL.path
+        )
+        XCTAssertEqual(
+            (attributes[.posixPermissions] as? NSNumber)?.intValue,
+            0o600
+        )
+        let values = try fileURL.resourceValues(
+            forKeys: [.isExcludedFromBackupKey]
+        )
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+
+        SharedCredentialStore.clear(containerURL: root)
+        XCTAssertNil(
+            try SharedCredentialStore.load(containerURL: root)
+        )
+    }
+
+    func testSharedCredentialsRejectInsecureServerURL() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let credentials = SharedPairingCredentials(
+            baseURL: URL(string: "http://ferry.test.ts.net")!,
+            serverName: "Ferry PC",
+            token: "token"
+        )
+        XCTAssertThrowsError(
+            try SharedCredentialStore.save(
+                credentials,
+                containerURL: root
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? SharedCredentialError,
+                .invalidServerURL
+            )
+        }
+    }
+
+    func testShareBatchLeasePreventsOverlapAndAllowsExpiredTakeover() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let batchURL = root.appendingPathComponent(
+            UUID().uuidString,
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: batchURL,
+            withIntermediateDirectories: true
+        )
+        let start = Date(timeIntervalSince1970: 1_900_000_000)
+        let first = try XCTUnwrap(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "extension",
+                now: start,
+                leaseDuration: 120
+            )
+        )
+        XCTAssertNil(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "host",
+                now: start.addingTimeInterval(30),
+                leaseDuration: 120
+            )
+        )
+        let renewed = try ShareBatchProgressStore.renew(
+            batchURL: batchURL,
+            lease: first,
+            now: start.addingTimeInterval(30),
+            leaseDuration: 120
+        )
+        XCTAssertEqual(renewed.token, first.token)
+        XCTAssertEqual(
+            renewed.expiresAtUtc,
+            start.addingTimeInterval(150)
+        )
+        let takeover = try XCTUnwrap(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "host",
+                now: start.addingTimeInterval(151),
+                leaseDuration: 120
+            )
+        )
+        XCTAssertNotEqual(takeover.token, first.token)
+        XCTAssertThrowsError(
+            try ShareBatchProgressStore.renew(
+                batchURL: batchURL,
+                lease: first,
+                now: start.addingTimeInterval(152)
+            )
+        )
+        ShareBatchProgressStore.release(
+            batchURL: batchURL,
+            lease: takeover
+        )
+        XCTAssertNil(
+            ShareBatchProgressStore.readLease(batchURL: batchURL)
+        )
+    }
+
+    func testShareProgressIsAtomicAndRestoresLegacyCompletedItems() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let batchURL = root.appendingPathComponent(
+            UUID().uuidString,
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: batchURL,
+            withIntermediateDirectories: true
+        )
+        let first = ShareBatchItem(
+            id: UUID(),
+            kind: .text,
+            text: "hello",
+            fileName: nil,
+            relativePath: nil,
+            mediaType: "text/plain"
+        )
+        let second = ShareBatchItem(
+            id: UUID(),
+            kind: .image,
+            text: nil,
+            fileName: "photo.heic",
+            relativePath: "Files/photo.heic",
+            mediaType: "image/heic",
+            fileSize: 123,
+            lastModifiedUtc: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let batch = ShareBatch(
+            id: UUID(),
+            createdAtUtc: Date(timeIntervalSince1970: 1_900_000_000),
+            items: [first, second]
+        )
+        try FerryJSON.encoder().encode(batch).write(
+            to: SharedStaging.manifestURL(in: batchURL),
+            options: .atomic
+        )
+        try JSONEncoder().encode([first.id.uuidString]).write(
+            to: SharedStaging.completedURL(in: batchURL),
+            options: .atomic
+        )
+
+        let now = Date(timeIntervalSince1970: 1_900_000_100)
+        let lease = try XCTUnwrap(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "test",
+                now: now
+            )
+        )
+        let initial = try ShareBatchProgressStore.initialize(
+            batchURL: batchURL,
+            batch: batch,
+            lease: lease,
+            now: now
+        )
+        XCTAssertEqual(initial.items[0].phase, .completed)
+        XCTAssertEqual(initial.items[1].phase, .pending)
+
+        let updated = try ShareBatchProgressStore.update(
+            batchURL: batchURL,
+            batch: batch,
+            lease: lease,
+            now: now.addingTimeInterval(1)
+        ) { progress in
+            progress.items[1].phase = .uploading
+            progress.items[1].completedChunks = [0]
+        }
+        XCTAssertEqual(updated.revision, 1)
+        let persisted = ShareBatchProgressStore.read(
+            batchURL: batchURL,
+            batch: batch
+        )
+        XCTAssertEqual(persisted.items[1].phase, .uploading)
+        XCTAssertEqual(persisted.items[1].completedChunks, [0])
+    }
+
+    func testShareRunnerWithoutCredentialsLeavesItemsPending() async throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let pendingRoot = SharedStaging.pendingRootURL(in: root)
+        let batchID = UUID()
+        let batchURL = pendingRoot.appendingPathComponent(
+            batchID.uuidString,
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: batchURL,
+            withIntermediateDirectories: true
+        )
+        let batch = ShareBatch(
+            id: batchID,
+            createdAtUtc: Date(),
+            items: [
+                ShareBatchItem(
+                    id: UUID(),
+                    kind: .text,
+                    text: "hello",
+                    fileName: nil,
+                    relativePath: nil,
+                    mediaType: "text/plain"
+                )
+            ]
+        )
+        try FerryJSON.encoder().encode(batch).write(
+            to: SharedStaging.manifestURL(in: batchURL)
+        )
+        let runner = ShareUploadRunner(
+            containerURL: root,
+            owner: "extension"
+        )
+
+        let result = await runner.processBatch(
+            at: batchURL,
+            allowRelay: { false }
+        )
+
+        XCTAssertEqual(result.pending, 1)
+        XCTAssertFalse(result.unauthorized)
+        let persisted = ShareBatchProgressStore.read(
+            batchURL: batchURL,
+            batch: batch
+        )
+        XCTAssertEqual(persisted.items[0].phase, .pending)
+        XCTAssertEqual(
+            persisted.items[0].error,
+            "打开 Ferry 完成配对"
+        )
+    }
+
+    func testShareRunnerSkipsBatchOwnedByActiveLease() async throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let batchID = UUID()
+        let batchURL = SharedStaging.pendingRootURL(in: root)
+            .appendingPathComponent(batchID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: batchURL,
+            withIntermediateDirectories: true
+        )
+        let batch = ShareBatch(
+            id: batchID,
+            createdAtUtc: Date(),
+            items: [
+                ShareBatchItem(
+                    id: UUID(),
+                    kind: .text,
+                    text: "busy",
+                    fileName: nil,
+                    relativePath: nil,
+                    mediaType: "text/plain"
+                )
+            ]
+        )
+        try FerryJSON.encoder().encode(batch).write(
+            to: SharedStaging.manifestURL(in: batchURL)
+        )
+        let lease = try XCTUnwrap(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "extension"
+            )
+        )
+        _ = try ShareBatchProgressStore.initialize(
+            batchURL: batchURL,
+            batch: batch,
+            lease: lease
+        )
+        let runner = ShareUploadRunner(
+            containerURL: root,
+            owner: "host"
+        )
+
+        let result = await runner.processPendingBatches(
+            allowRelay: { true }
+        )
+
+        XCTAssertEqual(result.busy, 1)
+        XCTAssertEqual(
+            ShareBatchProgressStore.read(
+                batchURL: batchURL,
+                batch: batch
+            ).items.first?.phase,
+            .pending
+        )
+    }
+
+    func testLegacyShareManifestDecodesWithoutFileMetadata() throws {
+        let json = """
+        {
+          "id": "6C1F1D22-4B2D-4BC7-9B5B-207E884B3F58",
+          "createdAtUtc": "2026-12-17T07:28:49.1234567Z",
+          "items": [
+            {
+              "id": "A4980A3C-34E0-4ABE-9A5E-32D2D29D5966",
+              "kind": "video",
+              "text": null,
+              "fileName": "clip.mov",
+              "relativePath": "Files/clip.mov",
+              "mediaType": "video/quicktime"
+            }
+          ]
+        }
+        """
+        let batch = try FerryJSON.decoder().decode(
+            ShareBatch.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(batch.items.count, 1)
+        XCTAssertNil(batch.items[0].fileSize)
+        XCTAssertNil(batch.items[0].lastModifiedUtc)
+        XCTAssertEqual(batch.items[0].kind, .video)
+    }
+
+    func testShareRunnerRemovesBatchAlreadyCompletedByExtension() async throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let batchID = UUID()
+        let batchURL = SharedStaging.pendingRootURL(in: root)
+            .appendingPathComponent(batchID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: batchURL,
+            withIntermediateDirectories: true
+        )
+        let item = ShareBatchItem(
+            id: UUID(),
+            kind: .text,
+            text: "done",
+            fileName: nil,
+            relativePath: nil,
+            mediaType: "text/plain"
+        )
+        let batch = ShareBatch(
+            id: batchID,
+            createdAtUtc: Date(),
+            items: [item]
+        )
+        try FerryJSON.encoder().encode(batch).write(
+            to: SharedStaging.manifestURL(in: batchURL)
+        )
+        let lease = try XCTUnwrap(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "extension"
+            )
+        )
+        _ = try ShareBatchProgressStore.update(
+            batchURL: batchURL,
+            batch: batch,
+            lease: lease
+        ) { progress in
+            progress.items[0].phase = .completed
+        }
+        ShareBatchProgressStore.release(
+            batchURL: batchURL,
+            lease: lease
+        )
+        let runner = ShareUploadRunner(
+            containerURL: root,
+            owner: "host"
+        )
+
+        let result = await runner.processBatch(
+            at: batchURL,
+            allowRelay: { false }
+        )
+
+        XCTAssertEqual(result.completed, 1)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: batchURL.path)
+        )
+    }
+
+    func testLeaseAcquisitionDoesNotRecreateRemovedBatchDirectory() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let batchURL = root.appendingPathComponent(
+            UUID().uuidString,
+            isDirectory: true
+        )
+        XCTAssertThrowsError(
+            try ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "host"
+            )
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: batchURL.path)
+        )
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

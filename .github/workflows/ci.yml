@@ -110,6 +110,7 @@ jobs:
         run: >
           python scripts/prepare-icons.py
           --ios-output apple/Ferry/Assets.xcassets/AppIcon.appiconset
+          --extension-output apple/FerryShare/Assets.xcassets/AppIcon.appiconset
 
       - name: 安装 XcodeGen
         run: brew install xcodegen

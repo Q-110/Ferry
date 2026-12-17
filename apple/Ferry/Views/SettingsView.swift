@@ -37,6 +37,12 @@ struct SettingsView: View {
                     )
                 }
 
+                Section("系统分享菜单") {
+                    Text("在照片或文件的分享页点“更多”并把 Ferry 加入收藏或移到前面 照片和文件需要分别设置")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section {
                     Button("解除配对", role: .destructive) {
                         showUnpairConfirmation = true

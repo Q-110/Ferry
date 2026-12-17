@@ -572,6 +572,10 @@ final class AppStore: ObservableObject {
         phase = .connecting
         let apiClient = FerryAPIClient(baseURL: baseURL, token: token)
         client = apiClient
+        persistSharedCredentials(
+            baseURL: baseURL,
+            token: token
+        )
         do {
             try await coordinator.configure(
                 client: apiClient,
@@ -586,6 +590,9 @@ final class AppStore: ObservableObject {
                 await coordinator.setForeground(true)
                 startEventLoop()
                 await flushPendingOpenURLs()
+                Task {
+                    await self.processSharedImports()
+                }
             }
         } catch {
             await handleRefreshError(
@@ -807,19 +814,28 @@ final class AppStore: ObservableObject {
         StagingCleanupService.cleanupTransient()
 
         let pendingRoot = SharedStaging.pendingRootURL(in: container)
-        let pendingURLs = (try? FileManager.default.contentsOfDirectory(
+        try? FileManager.default.createDirectory(
             at: pendingRoot,
+            withIntermediateDirectories: true
+        )
+        let localBatches = (try? FileManager.default.contentsOfDirectory(
+            at: AppPaths.sharedImports,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? []
-        for sourceBatch in pendingURLs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        for localBatch in localBatches {
             do {
-                let localBatch = AppPaths.sharedImports
-                    .appendingPathComponent(sourceBatch.lastPathComponent, isDirectory: true)
-                if !FileManager.default.fileExists(atPath: localBatch.path) {
-                    try moveDirectory(from: sourceBatch, to: localBatch)
+                let pendingBatch = pendingRoot.appendingPathComponent(
+                    localBatch.lastPathComponent,
+                    isDirectory: true
+                )
+                if FileManager.default.fileExists(atPath: pendingBatch.path) {
+                    try? FileManager.default.removeItem(at: localBatch)
                 } else {
-                    try? FileManager.default.removeItem(at: sourceBatch)
+                    try moveDirectory(
+                        from: localBatch,
+                        to: pendingBatch
+                    )
                 }
             } catch {
                 if token != nil {
@@ -827,20 +843,45 @@ final class AppStore: ObservableObject {
                 }
             }
         }
-
-        let localBatches = (try? FileManager.default.contentsOfDirectory(
-            at: AppPaths.sharedImports,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        for localBatch in localBatches.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            do {
-                try await processSharedBatch(at: localBatch)
-                try? FileManager.default.removeItem(at: localBatch)
-            } catch {
-                if token != nil {
-                    operationMessage = error.localizedDescription
+        guard token != nil, client != nil else {
+            return
+        }
+        let runner = ShareUploadRunner(
+            containerURL: container,
+            owner: "host-\(UUID().uuidString)"
+        )
+        let consent: @Sendable () async -> Bool = { [weak self] in
+            let task = Task { @MainActor [weak self] in
+                guard let self else {
+                    return false
                 }
+                return await self.requestRelayConsent()
+            }
+            return await task.value
+        }
+        var result = await runner.processPendingBatches(
+            allowRelay: consent
+        )
+        var takeoverAttempts = 0
+        while result.busy > 0,
+              isActive,
+              token != nil,
+              takeoverAttempts < 12 {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard isActive, token != nil else {
+                return
+            }
+            takeoverAttempts += 1
+            result = await runner.processPendingBatches(
+                allowRelay: consent
+            )
+        }
+        if result.unauthorized {
+            await clearPairing(message: "配对已失效")
+        } else if result.completed > 0 || result.pending > 0 || result.failed > 0 {
+            await noteSuccessfulRequest()
+            if result.relayDenied {
+                operationMessage = "分享内容已保留，允许中继后继续发送"
             }
         }
     }
@@ -850,44 +891,6 @@ final class AppStore: ObservableObject {
             let urls = pendingOpenURLs
             pendingOpenURLs.removeAll()
             await sendFileURLs(urls)
-        }
-    }
-
-    private func processSharedBatch(at batchURL: URL) async throws {
-        let manifestData = try Data(contentsOf: SharedStaging.manifestURL(in: batchURL))
-        let batch = try FerryJSON.decoder().decode(ShareBatch.self, from: manifestData)
-        let completedURL = SharedStaging.completedURL(in: batchURL)
-        let completedValues: [String] = (try? Data(contentsOf: completedURL))
-            .flatMap { try? JSONDecoder().decode([String].self, from: $0) }
-            ?? []
-        var completed = Set(completedValues)
-
-        for item in batch.items where !completed.contains(item.id.uuidString) {
-            switch item.kind {
-            case .text:
-                if let text = item.text {
-                    try await sendTextClipboard(text)
-                }
-            case .image, .video, .file:
-                guard let relativePath = item.relativePath else {
-                    continue
-                }
-                let base = batchURL.standardizedFileURL
-                let candidate = base.appendingPathComponent(relativePath).standardizedFileURL
-                guard candidate.path.hasPrefix(base.path + "/") else {
-                    throw StoreOperationError.invalidClipboardAsset
-                }
-                let staged = try await FileStagingService.stage(
-                    sourceURL: candidate,
-                    name: item.fileName ?? candidate.lastPathComponent,
-                    mediaType: item.mediaType
-                )
-                try await coordinator.send(stagedFile: staged)
-                await noteSuccessfulRequest()
-            }
-            completed.insert(item.id.uuidString)
-            let data = try JSONEncoder().encode(Array(completed))
-            try data.write(to: completedURL, options: .atomic)
         }
     }
 
@@ -942,6 +945,10 @@ final class AppStore: ObservableObject {
         eventTask?.cancel()
         eventTask = nil
         await coordinator.reset()
+        if let container = SharedStaging.containerURL() {
+            SharedCredentialStore.clear(containerURL: container)
+            clearUnclaimedShareBatches(in: container)
+        }
         KeychainStore.deleteToken()
         defaults.removeObject(forKey: "serverURL")
         defaults.removeObject(forKey: "serverName")
@@ -963,6 +970,48 @@ final class AppStore: ObservableObject {
         let waiters = relayContinuations
         relayContinuations.removeAll()
         waiters.values.forEach { $0.resume(returning: false) }
+    }
+
+    private func persistSharedCredentials(
+        baseURL: URL,
+        token: String
+    ) {
+        guard let container = SharedStaging.containerURL() else {
+            return
+        }
+        let name = serverName.isEmpty
+            ? (defaults.string(forKey: "serverName") ?? "")
+            : serverName
+        try? SharedCredentialStore.save(
+            SharedPairingCredentials(
+                baseURL: baseURL,
+                serverName: name,
+                token: token
+            ),
+            containerURL: container
+        )
+    }
+
+    private func clearUnclaimedShareBatches(in container: URL) {
+        let pendingRoot = SharedStaging.pendingRootURL(in: container)
+        let batches = (try? FileManager.default.contentsOfDirectory(
+            at: pendingRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        for batchURL in batches {
+            guard let lease = try? ShareBatchProgressStore.tryAcquire(
+                batchURL: batchURL,
+                owner: "unpair-\(UUID().uuidString)"
+            ) else {
+                continue
+            }
+            try? FileManager.default.removeItem(at: batchURL)
+            ShareBatchProgressStore.release(
+                batchURL: batchURL,
+                lease: lease
+            )
+        }
     }
 
     private func persistClipboardCardState() {

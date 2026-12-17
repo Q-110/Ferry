@@ -11,10 +11,14 @@ public enum SharedStaging {
     }
 
     public static func pendingRootURL(in containerURL: URL) -> URL {
+        shareRootURL(in: containerURL)
+            .appendingPathComponent("pending", isDirectory: true)
+    }
+
+    public static func shareRootURL(in containerURL: URL) -> URL {
         containerURL
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("ShareStaging", isDirectory: true)
-            .appendingPathComponent("pending", isDirectory: true)
     }
 
     public static func manifestURL(in batchURL: URL) -> URL {
@@ -23,6 +27,18 @@ public enum SharedStaging {
 
     public static func completedURL(in batchURL: URL) -> URL {
         batchURL.appendingPathComponent("completed.json")
+    }
+
+    public static func progressURL(in batchURL: URL) -> URL {
+        batchURL.appendingPathComponent("progress.json")
+    }
+
+    public static func leaseURL(in batchURL: URL) -> URL {
+        batchURL.appendingPathComponent("lease.json")
+    }
+
+    public static func leaseLockURL(in batchURL: URL) -> URL {
+        batchURL.appendingPathComponent(".lease.lock")
     }
 
     public static func cleanupExpired(
@@ -82,6 +98,8 @@ public struct ShareBatchItem: Codable, Equatable, Identifiable, Sendable {
     public let fileName: String?
     public let relativePath: String?
     public let mediaType: String?
+    public let fileSize: Int64?
+    public let lastModifiedUtc: Date?
 
     public init(
         id: UUID,
@@ -89,7 +107,9 @@ public struct ShareBatchItem: Codable, Equatable, Identifiable, Sendable {
         text: String?,
         fileName: String?,
         relativePath: String?,
-        mediaType: String?
+        mediaType: String?,
+        fileSize: Int64? = nil,
+        lastModifiedUtc: Date? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -97,5 +117,7 @@ public struct ShareBatchItem: Codable, Equatable, Identifiable, Sendable {
         self.fileName = fileName
         self.relativePath = relativePath
         self.mediaType = mediaType
+        self.fileSize = fileSize
+        self.lastModifiedUtc = lastModifiedUtc
     }
 }
