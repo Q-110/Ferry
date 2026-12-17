@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -117,6 +118,9 @@ VALIDATORS = {
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="校验 Ferry 共享协议样例")
     parser.add_argument("--fixtures", type=Path, default=root / "contracts" / "fixtures")

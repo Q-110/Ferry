@@ -24,6 +24,7 @@ public sealed partial class FileTransferService
     private const long SpaceReserveBytes = 64L * 1024 * 1024;
     private readonly object _stateGate = new();
     private readonly object _nameGate = new();
+    private readonly SemaphoreSlim _outboundGate = new(1, 1);
     private readonly SemaphoreSlim _createGate = new(1, 1);
     private readonly Dictionary<string, SemaphoreSlim> _chunkGates = new();
     private readonly Dictionary<Guid, AsyncTransferLock> _transferLocks = new();
@@ -62,6 +63,58 @@ public sealed partial class FileTransferService
     public async Task<FileTransfer> EnqueueOutboundAsync(
         string sourcePath,
         CancellationToken cancellationToken = default)
+    {
+        await _outboundGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await EnqueueOutboundCoreAsync(
+                sourcePath,
+                cancellationToken);
+        }
+        finally
+        {
+            _outboundGate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<FileTransfer>> ReplaceClipboardOutboundAsync(
+        IReadOnlyList<string> sourcePaths,
+        CancellationToken cancellationToken = default)
+    {
+        await _outboundGate.WaitAsync(cancellationToken);
+        try
+        {
+            var previousIds = ListTransfers()
+                .Where(
+                    transfer =>
+                        transfer.Direction == TransferDirection.ToIphone)
+                .Select(transfer => transfer.Id)
+                .ToArray();
+            foreach (var previousId in previousIds)
+            {
+                await DeleteAsync(previousId);
+            }
+
+            var result = new List<FileTransfer>(sourcePaths.Count);
+            foreach (var sourcePath in sourcePaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                result.Add(await EnqueueOutboundCoreAsync(
+                    sourcePath,
+                    cancellationToken));
+            }
+
+            return result;
+        }
+        finally
+        {
+            _outboundGate.Release();
+        }
+    }
+
+    private async Task<FileTransfer> EnqueueOutboundCoreAsync(
+        string sourcePath,
+        CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(sourcePath);
         if (!File.Exists(fullPath))

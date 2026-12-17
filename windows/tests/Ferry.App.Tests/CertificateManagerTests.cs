@@ -320,6 +320,7 @@ public sealed class CertificateManagerTests
 
     [Theory]
     [InlineData("HTTPS certificates are not enabled", CertificateFailureKind.Configuration)]
+    [InlineData("500 Internal Server Error: your Tailscale account does not support getting TLS certs", CertificateFailureKind.Configuration)]
     [InlineData("MagicDNS must be enabled", CertificateFailureKind.Configuration)]
     [InlineData("permission denied", CertificateFailureKind.Configuration)]
     [InlineData("ACME endpoint timed out", CertificateFailureKind.Transient)]

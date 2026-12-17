@@ -389,6 +389,38 @@ public sealed class FileTransferServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplaceClipboardOutbound_ReplacesEarlierCopiesWithLatestBatch()
+    {
+        var first = Path.Combine(_workspace.Directory.Path, "171221.png");
+        var second = Path.Combine(_workspace.Directory.Path, "171242.png");
+        var third = Path.Combine(_workspace.Directory.Path, "171300.png");
+        await File.WriteAllBytesAsync(first, [1, 2, 3]);
+        await File.WriteAllBytesAsync(second, [4, 5, 6]);
+        await File.WriteAllBytesAsync(third, [7, 8, 9]);
+
+        var firstBatch =
+            await _workspace.Files.ReplaceClipboardOutboundAsync([first]);
+        var secondBatch =
+            await _workspace.Files.ReplaceClipboardOutboundAsync([second, third]);
+
+        Assert.Single(firstBatch);
+        Assert.Equal(
+            secondBatch.Select(transfer => transfer.Id).ToHashSet(),
+            _workspace.Files.ListTransfers().Select(transfer => transfer.Id).ToHashSet());
+        Assert.Equal(
+            ["171242.png", "171300.png"],
+            _workspace.Files.ListTransfers()
+                .Select(transfer => transfer.Name)
+                .OrderBy(name => name)
+                .ToArray());
+
+        var cleared =
+            await _workspace.Files.ReplaceClipboardOutboundAsync([]);
+        Assert.Empty(cleared);
+        Assert.Empty(_workspace.Files.ListTransfers());
+    }
+
+    [Fact]
     public async Task EmptyFile_CompletesWithoutChunks()
     {
         var request = CreateRequest([], "empty.txt", chunkSize: 4);

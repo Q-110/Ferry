@@ -458,6 +458,31 @@ final class TransferCoordinator: ObservableObject {
                 )
             }
         }
+        let serverIDs = Set(list.transfers.map(\.id))
+        let missingRecordIDs = records.values
+            .filter { !serverIDs.contains($0.transfer.id) }
+            .map { $0.transfer.id }
+        for transferID in missingRecordIDs {
+            cancelingIDs.insert(transferID)
+            await BackgroundTransferManager.shared.cancelTransferAndWait(
+                id: transferID
+            )
+            pendingRelayIDs.remove(transferID)
+            storageBlockedIDs.remove(transferID)
+            activeTasks = activeTasks.filter {
+                $0.value.transferID != transferID
+            }
+            activeProgress = activeProgress.filter {
+                !$0.key.contains(transferID.uuidString)
+            }
+            if let record = records.removeValue(forKey: transferID) {
+                TransferStorage.cleanup(
+                    transferID: transferID,
+                    sourceIntentID: record.sourceIntentID
+                )
+            }
+            cancelingIDs.remove(transferID)
+        }
 
         await reconcilePendingIntents()
         guard !isShuttingDown, token != nil else {

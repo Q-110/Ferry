@@ -14,6 +14,9 @@ LANGUAGE_SHA256 = "7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="准备 Inno Setup 简体中文语言文件")
     parser.add_argument(

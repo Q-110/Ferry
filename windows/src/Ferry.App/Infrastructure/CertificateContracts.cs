@@ -59,6 +59,7 @@ public static class CertificateFailureClassifier
         "forbidden",
         "unauthorized",
         "not allowed",
+        "does not support getting tls certs",
         "invalid domain",
         "not a valid domain",
         "tailscale client was not found"

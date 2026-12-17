@@ -80,31 +80,22 @@ public sealed class ClipboardCoordinator : IDisposable
 
     private void OnCaptured(ClipboardCapture? capture)
     {
+        var queuedCapture =
+            capture is null || capture.Representations.Count == 0
+                ? null
+                : capture;
         long sequence;
         lock (_orderGate)
         {
             sequence = ++_captureSequence;
             _services.Clipboard.ObserveCaptureSequence(sequence);
-            if (capture is null ||
-                capture.Files.Count > 0 ||
-                capture.Representations.Count == 0)
+            if (queuedCapture is null || queuedCapture.Files.Count > 0)
             {
                 _services.Runtime.ClearSystemClipboardSnapshot();
-                _captures.Writer.TryWrite(new QueuedClipboardCapture(
-                    sequence,
-                    null));
             }
-            else
-            {
-                _captures.Writer.TryWrite(new QueuedClipboardCapture(
-                    sequence,
-                    capture));
-            }
-        }
-
-        if (capture is { Files.Count: > 0 })
-        {
-            _ = Task.Run(() => EnqueueFilesAsync(capture.Files));
+            _captures.Writer.TryWrite(new QueuedClipboardCapture(
+                sequence,
+                queuedCapture));
         }
     }
 
@@ -128,8 +119,15 @@ public sealed class ClipboardCoordinator : IDisposable
                                 _services.Runtime
                                     .ClearSystemClipboardSnapshot();
                             }
+                            else
+                            {
+                                continue;
+                            }
                         }
 
+                        await _services.Files.ReplaceClipboardOutboundAsync(
+                            [],
+                            cancellationToken);
                         continue;
                     }
 
@@ -141,6 +139,20 @@ public sealed class ClipboardCoordinator : IDisposable
                         }
                     }
 
+                    if (item.Capture.Files.Count > 0)
+                    {
+                        _services.Clipboard.ClearLatest(
+                            ClipboardOrigin.Windows);
+                        _services.Runtime.ClearSystemClipboardSnapshot();
+                        await _services.Files.ReplaceClipboardOutboundAsync(
+                            item.Capture.Files,
+                            cancellationToken);
+                        continue;
+                    }
+
+                    await _services.Files.ReplaceClipboardOutboundAsync(
+                        [],
+                        cancellationToken);
                     var now = DateTimeOffset.UtcNow;
                     var saved = await _services.Clipboard.SaveLocalAsync(
                         ClipboardOrigin.Windows,
@@ -189,22 +201,6 @@ public sealed class ClipboardCoordinator : IDisposable
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
         {
-        }
-    }
-
-    private async Task EnqueueFilesAsync(IReadOnlyList<string> files)
-    {
-        foreach (var file in files)
-        {
-            try
-            {
-                await _services.Files.EnqueueOutboundAsync(file);
-            }
-            catch (Exception exception)
-            {
-                _services.Runtime.SetError(
-                    $"加入 {Path.GetFileName(file)} 失败：{exception.Message}");
-            }
         }
     }
 

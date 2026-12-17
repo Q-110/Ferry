@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from PIL import Image
@@ -94,6 +95,9 @@ def write_windows_icon(image: Image.Image, output: Path) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args()
     windows_image = load_square_transparent(args.source)
     ios_image = load_ios_full_bleed_rgb(args.source)

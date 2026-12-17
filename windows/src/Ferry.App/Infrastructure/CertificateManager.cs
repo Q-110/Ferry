@@ -513,6 +513,15 @@ public sealed class CertificateManager : IDisposable
         string detail,
         DateTimeOffset nextRetryAtUtc)
     {
+        if (detail.Contains(
+            "does not support getting tls certs",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return "证书配置需要处理：请在 Tailscale 管理后台打开 DNS 页面 " +
+                "启用 MagicDNS 和 HTTPS Certificates 并确认发布提示 " +
+                "然后点击重新检查";
+        }
+
         var prefix = kind == CertificateFailureKind.Configuration
             ? "证书配置需要处理"
             : "证书服务暂时失败";

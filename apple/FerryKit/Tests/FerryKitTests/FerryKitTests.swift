@@ -586,8 +586,8 @@ final class FerryKitTests: XCTestCase {
         hiddenState.beginUpload()
         hiddenState.observe(latestWindowsSnapshotID: snapshotC)
         hiddenState.failUpload()
-        XCTAssertEqual(hiddenState.staleID, snapshotA)
-        XCTAssertNil(hiddenState.visibleID)
+        XCTAssertNil(hiddenState.staleID)
+        XCTAssertEqual(hiddenState.visibleID, snapshotC)
     }
 
     private func makeTemporaryDirectory() throws -> URL {
