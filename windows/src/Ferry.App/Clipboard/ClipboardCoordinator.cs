@@ -81,7 +81,9 @@ public sealed class ClipboardCoordinator : IDisposable
     private void OnCaptured(ClipboardCapture? capture)
     {
         var queuedCapture =
-            capture is null || capture.Representations.Count == 0
+            capture is null ||
+            (capture.Files.Count == 0 &&
+             capture.Representations.Count == 0)
                 ? null
                 : capture;
         long sequence;
@@ -119,14 +121,29 @@ public sealed class ClipboardCoordinator : IDisposable
                                 _services.Runtime
                                     .ClearSystemClipboardSnapshot();
                             }
-                            else
+                        }
+
+                        await _services.Files.ReplaceClipboardImagesAsync(
+                            [],
+                            cancellationToken);
+                        continue;
+                    }
+
+                    if (item.Capture.Files.Count > 0)
+                    {
+                        lock (_orderGate)
+                        {
+                            if (item.Sequence == _captureSequence)
                             {
-                                continue;
+                                _services.Clipboard.ClearLatest(
+                                    ClipboardOrigin.Windows);
+                                _services.Runtime
+                                    .ClearSystemClipboardSnapshot();
                             }
                         }
 
-                        await _services.Files.ReplaceClipboardOutboundAsync(
-                            [],
+                        await _services.Files.ReplaceClipboardImagesAsync(
+                            item.Capture.Files,
                             cancellationToken);
                         continue;
                     }
@@ -139,18 +156,7 @@ public sealed class ClipboardCoordinator : IDisposable
                         }
                     }
 
-                    if (item.Capture.Files.Count > 0)
-                    {
-                        _services.Clipboard.ClearLatest(
-                            ClipboardOrigin.Windows);
-                        _services.Runtime.ClearSystemClipboardSnapshot();
-                        await _services.Files.ReplaceClipboardOutboundAsync(
-                            item.Capture.Files,
-                            cancellationToken);
-                        continue;
-                    }
-
-                    await _services.Files.ReplaceClipboardOutboundAsync(
+                    await _services.Files.ReplaceClipboardImagesAsync(
                         [],
                         cancellationToken);
                     var now = DateTimeOffset.UtcNow;

@@ -305,8 +305,11 @@ enum ClipboardExtractor {
                         try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
                         throw error
                     }
-                    let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))
-                        .contentModificationDate ?? Date()
+                    let resourceValues = try? url.resourceValues(
+                        forKeys: [.contentModificationDateKey]
+                    )
+                    let modified =
+                        resourceValues?.contentModificationDate ?? Date()
                     continuation.resume(returning: StagedFile(
                         url: destination,
                         name: name,
@@ -358,8 +361,11 @@ enum ClipboardExtractor {
                         try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
                         throw error
                     }
-                    let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))
-                        .contentModificationDate ?? Date()
+                    let resourceValues = try? url.resourceValues(
+                        forKeys: [.contentModificationDateKey]
+                    )
+                    let modified =
+                        resourceValues?.contentModificationDate ?? Date()
                     continuation.resume(returning: StagedFile(
                         url: destination,
                         name: name,
@@ -402,16 +408,16 @@ enum ClipboardApplyService {
             switch representation.mediaType {
             case "text/plain":
                 if let value = String(data: data, encoding: .utf8) {
-                    item[UIPasteboard.PasteboardType.string.rawValue] = value
+                    item[UTType.plainText.identifier] = value
                 }
             case "text/html":
                 if let value = String(data: data, encoding: .utf8) {
-                    item[UIPasteboard.PasteboardType.html.rawValue] = value
+                    item[UTType.html.identifier] = value
                 }
             case "text/rtf":
-                item[UIPasteboard.PasteboardType.rtf.rawValue] = data
+                item[UTType.rtf.identifier] = data
             case "image/png":
-                item[UIPasteboard.PasteboardType.png.rawValue] = data
+                item[UTType.png.identifier] = data
             default:
                 continue
             }

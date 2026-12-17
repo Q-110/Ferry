@@ -24,7 +24,7 @@ struct PasteControlView: UIViewRepresentable {
     }
 }
 
-final class PasteReceiverView: UIView, UIPasteConfigurationSupporting {
+final class PasteReceiverView: UIView {
     var onPaste: ([NSItemProvider]) -> Void
     var isEnabled: Bool {
         didSet {
@@ -32,7 +32,6 @@ final class PasteReceiverView: UIView, UIPasteConfigurationSupporting {
             isUserInteractionEnabled = isEnabled
         }
     }
-    var pasteConfiguration: UIPasteConfiguration?
     let pasteControl: UIPasteControl
 
     init(
@@ -51,7 +50,7 @@ final class PasteReceiverView: UIView, UIPasteConfigurationSupporting {
 
         pasteControl.isEnabled = isEnabled
         isUserInteractionEnabled = isEnabled
-        pasteConfiguration = UIPasteConfiguration(
+        self.pasteConfiguration = UIPasteConfiguration(
             acceptableTypeIdentifiers: [UTType.item.identifier]
         )
         pasteControl.translatesAutoresizingMaskIntoConstraints = false
@@ -70,11 +69,11 @@ final class PasteReceiverView: UIView, UIPasteConfigurationSupporting {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
         isEnabled && !itemProviders.isEmpty
     }
 
-    func paste(itemProviders: [NSItemProvider]) {
+    override func paste(itemProviders: [NSItemProvider]) {
         guard isEnabled else {
             return
         }

@@ -77,20 +77,23 @@ public sealed partial class FileTransferService
         }
     }
 
-    public async Task<IReadOnlyList<FileTransfer>> ReplaceClipboardOutboundAsync(
+    public async Task<IReadOnlyList<FileTransfer>> ReplaceClipboardImagesAsync(
         IReadOnlyList<string> sourcePaths,
         CancellationToken cancellationToken = default)
     {
         await _outboundGate.WaitAsync(cancellationToken);
         try
         {
-            var previousIds = ListTransfers()
+            var previousImageIds = ListTransfers()
                 .Where(
                     transfer =>
-                        transfer.Direction == TransferDirection.ToIphone)
+                        transfer.Direction == TransferDirection.ToIphone &&
+                        transfer.MediaType.StartsWith(
+                            "image/",
+                            StringComparison.OrdinalIgnoreCase))
                 .Select(transfer => transfer.Id)
                 .ToArray();
-            foreach (var previousId in previousIds)
+            foreach (var previousId in previousImageIds)
             {
                 await DeleteAsync(previousId);
             }

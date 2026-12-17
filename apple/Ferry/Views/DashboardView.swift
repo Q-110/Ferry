@@ -21,96 +21,116 @@ struct DashboardView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                connectionSection
+            dashboardList
+        }
+    }
 
-                if let message = store.operationMessage {
-                    Section {
-                        Text(message)
-                            .foregroundStyle(.secondary)
-                    }
+    private var dashboardList: some View {
+        List {
+            connectionSection
+
+            if let message = store.operationMessage {
+                Section {
+                    Text(message)
+                        .foregroundStyle(.secondary)
                 }
+            }
 
-                if let clipboard = store.windowsClipboard {
-                    Section("剪贴板") {
-                        clipboardRow(clipboard)
-                    }
+            if let clipboard = store.windowsClipboard {
+                Section("剪贴板") {
+                    clipboardRow(clipboard)
                 }
+            }
 
-                sendSection
+            sendSection
+            transfersSection
+            inboxSectionIfNeeded
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Ferry")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("设置")
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(store: store)
+        }
+        .photosPicker(
+            isPresented: $showPhotos,
+            selection: $selectedPhotos,
+            maxSelectionCount: 20,
+            selectionBehavior: .default,
+            matching: .any(of: [.images, .videos]),
+            preferredItemEncoding: .current
+        )
+        .onChange(of: selectedPhotos) { _, items in
+            handlePhotoSelection(items)
+        }
+        .fileImporter(
+            isPresented: $showFiles,
+            allowedContentTypes: [.data],
+            allowsMultipleSelection: true
+        ) { result in
+            handleFileSelection(result)
+        }
+        .quickLookPreview($previewURL)
+    }
 
-                if !visibleTransfers.isEmpty {
-                    Section("传输") {
-                        ForEach(visibleTransfers) { transfer in
-                            TransferRow(
-                                transfer: transfer,
-                                progress: coordinator.progress[transfer.id] ?? 0,
-                                onRetry: {
-                                    Task {
-                                        await store.retryTransfer(transfer.id)
-                                    }
-                                },
-                                onCancel: {
-                                    Task {
-                                        await store.cancelTransfer(transfer.id)
-                                    }
-                                }
-                            )
+    @ViewBuilder
+    private var transfersSection: some View {
+        if !visibleTransfers.isEmpty {
+            Section("传输") {
+                ForEach(visibleTransfers) { transfer in
+                    TransferRow(
+                        transfer: transfer,
+                        progress: coordinator.progress[transfer.id] ?? 0,
+                        onRetry: {
+                            Task {
+                                await store.retryTransfer(transfer.id)
+                            }
+                        },
+                        onCancel: {
+                            Task {
+                                await store.cancelTransfer(transfer.id)
+                            }
                         }
-                    }
+                    )
                 }
+            }
+        }
+    }
 
-                if !store.inboxItems.isEmpty {
-                    inboxSection
-                }
+    @ViewBuilder
+    private var inboxSectionIfNeeded: some View {
+        if !store.inboxItems.isEmpty {
+            inboxSection
+        }
+    }
+
+    private func handlePhotoSelection(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else {
+            return
+        }
+        selectedPhotos = []
+        Task {
+            await store.sendPhotoItems(items)
+        }
+    }
+
+    private func handleFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case let .success(urls):
+            Task {
+                await store.sendFileURLs(urls)
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Ferry")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("设置")
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(store: store)
-            }
-            .photosPicker(
-                isPresented: $showPhotos,
-                selection: $selectedPhotos,
-                maxSelectionCount: 20,
-                selectionBehavior: .default,
-                matching: .any(of: [.images, .videos]),
-                preferredItemEncoding: .current
-            )
-            .onChange(of: selectedPhotos) { _, items in
-                guard !items.isEmpty else {
-                    return
-                }
-                selectedPhotos = []
-                Task {
-                    await store.sendPhotoItems(items)
-                }
-            }
-            .fileImporter(
-                isPresented: $showFiles,
-                allowedContentTypes: [.data],
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case let .success(urls):
-                    Task {
-                        await store.sendFileURLs(urls)
-                    }
-                case let .failure(error):
-                    store.report(error)
-                }
-            }
-            .quickLookPreview($previewURL)
+        case let .failure(error):
+            store.report(error)
         }
     }
 

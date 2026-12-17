@@ -389,35 +389,43 @@ public sealed class FileTransferServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ReplaceClipboardOutbound_ReplacesEarlierCopiesWithLatestBatch()
+    public async Task ReplaceClipboardImages_KeepsOnlyLatestImagesAndPreservesOtherFiles()
     {
-        var first = Path.Combine(_workspace.Directory.Path, "171221.png");
-        var second = Path.Combine(_workspace.Directory.Path, "171242.png");
-        var third = Path.Combine(_workspace.Directory.Path, "171300.png");
-        await File.WriteAllBytesAsync(first, [1, 2, 3]);
-        await File.WriteAllBytesAsync(second, [4, 5, 6]);
-        await File.WriteAllBytesAsync(third, [7, 8, 9]);
+        var document = Path.Combine(_workspace.Directory.Path, "notes.pdf");
+        var oldImage = Path.Combine(_workspace.Directory.Path, "171221.png");
+        var latestImage = Path.Combine(_workspace.Directory.Path, "171242.png");
+        var additionalImage = Path.Combine(_workspace.Directory.Path, "171243.png");
+        await File.WriteAllBytesAsync(document, [1, 2]);
+        await File.WriteAllBytesAsync(oldImage, [3, 4]);
+        await File.WriteAllBytesAsync(latestImage, [5, 6]);
+        await File.WriteAllBytesAsync(additionalImage, [7, 8]);
 
-        var firstBatch =
-            await _workspace.Files.ReplaceClipboardOutboundAsync([first]);
-        var secondBatch =
-            await _workspace.Files.ReplaceClipboardOutboundAsync([second, third]);
+        var queuedDocument =
+            await _workspace.Files.ReplaceClipboardImagesAsync([document]);
+        var oldImageBatch =
+            await _workspace.Files.ReplaceClipboardImagesAsync([oldImage]);
+        var latestImageBatch =
+            await _workspace.Files.ReplaceClipboardImagesAsync(
+                [latestImage, additionalImage]);
 
-        Assert.Single(firstBatch);
+        Assert.Single(queuedDocument);
+        Assert.Single(oldImageBatch);
+        Assert.Equal(2, latestImageBatch.Count);
+        var expectedNames = new[] { document, latestImage, additionalImage }
+            .Select(Path.GetFileName)
+            .OrderBy(name => name)
+            .ToArray();
         Assert.Equal(
-            secondBatch.Select(transfer => transfer.Id).ToHashSet(),
-            _workspace.Files.ListTransfers().Select(transfer => transfer.Id).ToHashSet());
-        Assert.Equal(
-            ["171242.png", "171300.png"],
+            expectedNames,
             _workspace.Files.ListTransfers()
                 .Select(transfer => transfer.Name)
                 .OrderBy(name => name)
                 .ToArray());
 
-        var cleared =
-            await _workspace.Files.ReplaceClipboardOutboundAsync([]);
-        Assert.Empty(cleared);
-        Assert.Empty(_workspace.Files.ListTransfers());
+        await _workspace.Files.ReplaceClipboardImagesAsync([]);
+        Assert.Equal(
+            ["notes.pdf"],
+            _workspace.Files.ListTransfers().Select(transfer => transfer.Name).ToArray());
     }
 
     [Fact]

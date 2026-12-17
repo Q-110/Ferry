@@ -887,7 +887,7 @@ final class TransferCoordinator: ObservableObject {
         if outcome.success {
             if outcome.descriptor.direction == .toWindows {
                 let chunkURL = AppPaths.chunkFile(
-                    transferID: transferID,
+                    transferID,
                     index: outcome.descriptor.chunkIndex
                 )
                 try? FileManager.default.removeItem(at: chunkURL)
