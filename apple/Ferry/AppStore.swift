@@ -78,10 +78,12 @@ final class AppStore: ObservableObject {
     private var isProcessingSharedImports = false
     private var pendingOpenURLs: [URL] = []
     private var clipboardCardState = WindowsClipboardCardState()
+    private var pathProbeRevision: UInt64 = 0
 
     init() {
         notificationsEnabled = UserDefaults.standard.bool(forKey: "notificationsEnabled")
         try? AppPaths.ensureDirectories()
+        AppPaths.migrateLegacySystemInboxIfNeeded()
         StagingCleanupService.cleanupTransient()
         cursor = (defaults.object(forKey: "eventCursor") as? NSNumber)?.int64Value ?? 0
         serverName = defaults.string(forKey: "serverName") ?? ""
@@ -217,17 +219,23 @@ final class AppStore: ObservableObject {
     func didBecomeActive() async {
         isActive = true
         await start()
+        AppPaths.migrateLegacySystemInboxIfNeeded()
         guard token != nil else {
             refreshInbox()
             return
         }
+        let activeToken = token
         await coordinator.setForeground(true)
         await refreshPath()
         await refreshWindowsClipboard()
         do {
             try await coordinator.refresh()
+            await noteSuccessfulRequest()
         } catch {
-            await handleRefreshError(error)
+            await handleRefreshError(
+                error,
+                expectedToken: activeToken
+            )
         }
         refreshInbox()
         startEventLoop()
@@ -242,27 +250,61 @@ final class AppStore: ObservableObject {
         await coordinator.setForeground(false)
     }
 
-    func refreshPath() async {
-        guard let client else {
-            return
+    @discardableResult
+    func refreshPath() async -> ConnectionPathProbeApplication {
+        guard let client, let activeToken = token else {
+            return .discardSuperseded
         }
+        pathProbeRevision &+= 1
+        let revision = pathProbeRevision
         do {
             let path = try await client.path()
+            let application = ConnectionHealthPolicy.pathProbeApplication(
+                isLatest: revision == pathProbeRevision &&
+                    token == activeToken,
+                succeeded: true
+            )
+            guard application == .applyOnline else {
+                return application
+            }
             pathInfo = path
             phase = .online
             if serverName.isEmpty {
                 serverName = defaults.string(forKey: "serverName") ?? ""
             }
+            return application
         } catch {
-            await handleRefreshError(error)
+            let isLatest = revision == pathProbeRevision &&
+                token == activeToken
+            if (error as? FerryAPIError) == .unauthorized {
+                if isLatest {
+                    await clearPairing(message: "配对已失效")
+                }
+                return .discardSuperseded
+            }
+            let application =
+                ConnectionHealthPolicy.pathProbeApplication(
+                    isLatest: isLatest,
+                    succeeded: false
+                )
+            if application == .applyOffline {
+                phase = .offline
+                pathInfo = nil
+            }
+            return application
         }
     }
 
     func refreshFiles() async {
+        let activeToken = token
         do {
             try await coordinator.refresh()
+            await noteSuccessfulRequest()
         } catch {
-            await handleRefreshError(error)
+            await handleRefreshError(
+                error,
+                expectedToken: activeToken
+            )
         }
     }
 
@@ -296,6 +338,7 @@ final class AppStore: ObservableObject {
                 guard token != nil else {
                     return
                 }
+                await noteSuccessfulRequest()
                 operationMessage = extraction.assets.isEmpty ? "文件已加入传输" : "剪贴板已发送"
             } catch {
                 extraction.files.forEach(TransferStorage.cleanupImport)
@@ -319,6 +362,7 @@ final class AppStore: ObservableObject {
         }
 
         var failure: Error?
+        var succeeded = false
         for item in items {
             do {
                 guard let picked = try await item.loadTransferable(type: OriginalPhotoFile.self) else {
@@ -343,9 +387,13 @@ final class AppStore: ObservableObject {
                     mediaType: mediaType
                 )
                 try await coordinator.send(stagedFile: staged)
+                succeeded = true
             } catch {
                 failure = error
             }
+        }
+        if succeeded {
+            await noteSuccessfulRequest()
         }
         guard token != nil else {
             return
@@ -368,13 +416,18 @@ final class AppStore: ObservableObject {
         }
 
         var failure: Error?
+        var succeeded = false
         for url in urls {
             do {
                 let staged = try await FileStagingService.stage(sourceURL: url)
                 try await coordinator.send(stagedFile: staged)
+                succeeded = true
             } catch {
                 failure = error
             }
+        }
+        if succeeded {
+            await noteSuccessfulRequest()
         }
         guard token != nil else {
             return
@@ -420,6 +473,7 @@ final class AppStore: ObservableObject {
                 assets[representation.assetId] = data
             }
             try ClipboardApplyService.apply(snapshot: snapshot, assets: assets)
+            await noteSuccessfulRequest()
             operationMessage = "已写入 iPhone 剪贴板"
         } catch {
             operationMessage = error.localizedDescription
@@ -514,6 +568,7 @@ final class AppStore: ObservableObject {
     }
 
     private func activatePairing(baseURL: URL, token: String) async {
+        pathProbeRevision &+= 1
         phase = .connecting
         let apiClient = FerryAPIClient(baseURL: baseURL, token: token)
         client = apiClient
@@ -533,8 +588,18 @@ final class AppStore: ObservableObject {
                 await flushPendingOpenURLs()
             }
         } catch {
-            await handleRefreshError(error)
-            if isActive, token != nil {
+            await handleRefreshError(
+                error,
+                expectedToken: token
+            )
+            if self.token != nil {
+                if pathInfo == nil {
+                    _ = await refreshPath()
+                } else {
+                    phase = .online
+                }
+            }
+            if isActive, self.token != nil {
                 startEventLoop()
             }
         }
@@ -551,11 +616,15 @@ final class AppStore: ObservableObject {
 
     private func runEventLoop() async {
         while !Task.isCancelled, isActive, token != nil, let client {
+            let activeToken = token
             do {
                 let response = try await client.events(
                     after: cursor,
                     waitMilliseconds: 25_000
                 )
+                guard !Task.isCancelled, token == activeToken else {
+                    break
+                }
                 if response.cursor > cursor {
                     cursor = response.cursor
                     defaults.set(cursor, forKey: "eventCursor")
@@ -569,14 +638,23 @@ final class AppStore: ObservableObject {
                 if Task.isCancelled {
                     break
                 }
-                if (error as? FerryAPIError) == .unauthorized {
-                    await clearPairing(message: "配对已失效")
+                let effect = ConnectionHealthPolicy.eventStreamFailed(
+                    isUnauthorized: (error as? FerryAPIError) == .unauthorized
+                )
+                if effect == .clearPairing {
+                    if token == activeToken {
+                        await clearPairing(message: "配对已失效")
+                    }
                     break
                 }
-                phase = .offline
-                pathInfo = nil
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                await refreshPath()
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, token == activeToken else {
+                    break
+                }
+                let outcome = await refreshPath()
+                if outcome != .applyOnline {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
                 await coordinator.reconcilePendingUploadsIfNeeded()
             }
         }
@@ -595,18 +673,24 @@ final class AppStore: ObservableObject {
         guard let client else {
             return
         }
+        let activeToken = token
         do {
             let snapshot = try await client.latestClipboard(origin: .windows)
             _ = clipboardCardState.observe(latestWindowsSnapshotID: snapshot.id)
             let visibleID = clipboardCardState.visibleID
             persistClipboardCardState()
             windowsClipboard = visibleID == snapshot.id ? snapshot : nil
+            await noteSuccessfulRequest()
         } catch FerryAPIError.http(let status, _, _) where status == 404 {
             _ = clipboardCardState.observe(latestWindowsSnapshotID: nil)
             persistClipboardCardState()
             windowsClipboard = nil
+            await noteSuccessfulRequest()
         } catch {
-            await handleRefreshError(error)
+            await handleRefreshError(
+                error,
+                expectedToken: activeToken
+            )
         }
     }
 
@@ -646,6 +730,7 @@ final class AppStore: ObservableObject {
             guard token != nil else {
                 return
             }
+            await noteSuccessfulRequest()
             clipboardCardState.completeUpload()
             persistClipboardCardState()
             if windowsClipboard?.id != clipboardCardState.visibleID {
@@ -798,6 +883,7 @@ final class AppStore: ObservableObject {
                     mediaType: item.mediaType
                 )
                 try await coordinator.send(stagedFile: staged)
+                await noteSuccessfulRequest()
             }
             completed.insert(item.id.uuidString)
             let data = try JSONEncoder().encode(Array(completed))
@@ -818,16 +904,41 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func handleRefreshError(_ error: Error) async {
-        if (error as? FerryAPIError) == .unauthorized {
-            await clearPairing(message: "配对已失效")
+    private func handleRefreshError(
+        _ error: Error,
+        expectedToken: String?
+    ) async {
+        let effect = ConnectionHealthPolicy.requestFailed(
+            isUnauthorized: (error as? FerryAPIError) == .unauthorized
+        )
+        guard effect == .clearPairing, token == expectedToken else {
             return
         }
-        phase = .offline
-        pathInfo = nil
+        await clearPairing(message: "配对已失效")
+    }
+
+    private func noteSuccessfulRequest() async {
+        guard token != nil, client != nil else {
+            return
+        }
+        pathProbeRevision &+= 1
+        let effects = ConnectionHealthPolicy.requestSucceeded(
+            hasConfirmedPath: pathInfo != nil
+        )
+        for effect in effects {
+            switch effect {
+            case .markOnline:
+                phase = .online
+            case .probePath:
+                _ = await refreshPath()
+            default:
+                continue
+            }
+        }
     }
 
     private func clearPairing(message: String?) async {
+        pathProbeRevision &+= 1
         eventTask?.cancel()
         eventTask = nil
         await coordinator.reset()

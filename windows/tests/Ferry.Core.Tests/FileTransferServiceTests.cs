@@ -1,6 +1,7 @@
 using Ferry.Core.Domain;
 using Ferry.Core.Files;
 using Ferry.Core.Protocol;
+using Ferry.Core.Storage;
 
 namespace Ferry.Core.Tests;
 
@@ -392,14 +393,22 @@ public sealed class FileTransferServiceTests : IDisposable
     public async Task ReplaceClipboardImages_KeepsOnlyLatestImagesAndPreservesOtherFiles()
     {
         var document = Path.Combine(_workspace.Directory.Path, "notes.pdf");
+        var selectedImage = Path.Combine(_workspace.Directory.Path, "selected.png");
+        var selectedDocument = Path.Combine(_workspace.Directory.Path, "selected.pdf");
         var oldImage = Path.Combine(_workspace.Directory.Path, "171221.png");
         var latestImage = Path.Combine(_workspace.Directory.Path, "171242.png");
         var additionalImage = Path.Combine(_workspace.Directory.Path, "171243.png");
         await File.WriteAllBytesAsync(document, [1, 2]);
+        await File.WriteAllBytesAsync(selectedImage, [9, 10]);
+        await File.WriteAllBytesAsync(selectedDocument, [11, 12]);
         await File.WriteAllBytesAsync(oldImage, [3, 4]);
         await File.WriteAllBytesAsync(latestImage, [5, 6]);
         await File.WriteAllBytesAsync(additionalImage, [7, 8]);
 
+        var firstSelected =
+            await _workspace.Files.EnqueueSelectedAsync(selectedImage);
+        var secondSelected =
+            await _workspace.Files.EnqueueSelectedAsync(selectedDocument);
         var queuedDocument =
             await _workspace.Files.ReplaceClipboardImagesAsync([document]);
         var oldImageBatch =
@@ -411,7 +420,20 @@ public sealed class FileTransferServiceTests : IDisposable
         Assert.Single(queuedDocument);
         Assert.Single(oldImageBatch);
         Assert.Equal(2, latestImageBatch.Count);
-        var expectedNames = new[] { document, latestImage, additionalImage }
+        Assert.Equal(
+            TransferSourceKind.Selected,
+            _workspace.Database.GetTransfer(firstSelected.Id)?.SourceKind);
+        Assert.Equal(
+            TransferSourceKind.Selected,
+            _workspace.Database.GetTransfer(secondSelected.Id)?.SourceKind);
+        var expectedNames = new[]
+            {
+                document,
+                selectedImage,
+                selectedDocument,
+                latestImage,
+                additionalImage
+            }
             .Select(Path.GetFileName)
             .OrderBy(name => name)
             .ToArray();
@@ -424,8 +446,85 @@ public sealed class FileTransferServiceTests : IDisposable
 
         await _workspace.Files.ReplaceClipboardImagesAsync([]);
         Assert.Equal(
-            ["notes.pdf"],
-            _workspace.Files.ListTransfers().Select(transfer => transfer.Name).ToArray());
+            new[]
+                {
+                    "notes.pdf",
+                    "selected.pdf",
+                    "selected.png"
+                }
+                .OrderBy(name => name)
+                .ToArray(),
+            _workspace.Files.ListTransfers()
+                .Select(transfer => transfer.Name)
+                .OrderBy(name => name)
+                .ToArray());
+    }
+
+    [Fact]
+    public async Task ReplaceClipboardImages_LeavesCompletedClipboardImageUntouched()
+    {
+        var oldImage = Path.Combine(_workspace.Directory.Path, "done.png");
+        var latestImage = Path.Combine(_workspace.Directory.Path, "latest.png");
+        await File.WriteAllBytesAsync(oldImage, [1, 2]);
+        await File.WriteAllBytesAsync(latestImage, [3, 4]);
+
+        var completed =
+            (await _workspace.Files.ReplaceClipboardImagesAsync([oldImage]))
+            .Single();
+        await _workspace.Files.CompleteAsync(completed.Id);
+        var latest =
+            (await _workspace.Files.ReplaceClipboardImagesAsync([latestImage]))
+            .Single();
+
+        Assert.Equal(
+            completed.Id,
+            _workspace.Files.GetTransfer(completed.Id).Id);
+        Assert.Equal(latest.Id, _workspace.Files.GetTransfer(latest.Id).Id);
+    }
+
+    [Fact]
+    public async Task RemoveFromQueue_CompletedIncomingRecord_PreservesDeliveredFile()
+    {
+        var completed = await CreateAndComplete(
+            "keep.txt",
+            "keep me"u8.ToArray());
+        var destination = Path.Combine(
+            _workspace.InboxDirectory,
+            completed.Name);
+        var previousEvent = _workspace.Database.GetEventsAfter(0).Last().Id;
+
+        await _workspace.Files.RemoveFromQueueAsync(completed.Id);
+
+        Assert.False(File.Exists(Path.Combine(
+            _workspace.DataDirectory,
+            "transfers",
+            completed.Id.ToString("N"),
+            "assembled.tmp")));
+        Assert.True(File.Exists(destination));
+        Assert.Equal("keep me", await File.ReadAllTextAsync(destination));
+        Assert.Throws<ApiException>(
+            () => _workspace.Files.GetTransfer(completed.Id));
+        var events = _workspace.Database.GetEventsAfter(previousEvent);
+        Assert.Contains(
+            events,
+            item => item.EntityId == completed.Id);
+    }
+
+    [Fact]
+    public async Task Delete_CompletedIncomingRecord_RemovesDeliveredFile()
+    {
+        var completed = await CreateAndComplete(
+            "delete.txt",
+            "delete me"u8.ToArray());
+        var destination = Path.Combine(
+            _workspace.InboxDirectory,
+            completed.Name);
+
+        await _workspace.Files.DeleteAsync(completed.Id);
+
+        Assert.False(File.Exists(destination));
+        Assert.Throws<ApiException>(
+            () => _workspace.Files.GetTransfer(completed.Id));
     }
 
     [Fact]

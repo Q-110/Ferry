@@ -7,6 +7,7 @@ struct LocalTransferRecord: Codable, Equatable, Sendable {
     var sourceIntentID: UUID? = nil
     var allowRelay: Bool
     var error: String?
+    var delivery: ReceivedDelivery? = nil
 }
 
 struct PendingUploadIntent: Codable, Equatable, Sendable {
@@ -105,17 +106,31 @@ enum TransferStorage {
         })
     }
 
-    static func moveIntoInbox(
+    static func uniqueReceivedFileName(
+        preferredName: String
+    ) -> String {
+        let existing = Set(AppPaths.inboxItems().map(\.lastPathComponent))
+        return FilenamePlanner.uniqueName(
+            preferredName,
+            existing: existing
+        )
+    }
+
+    static func receivedFile(
+        named fileName: String
+    ) -> URL {
+        AppPaths.received.appendingPathComponent(fileName)
+    }
+
+    static func moveIntoReceived(
         assembledURL: URL,
-        preferredName: String,
+        fileName: String,
         modifiedAt: Date
     ) throws -> URL {
-        try FileManager.default.createDirectory(at: AppPaths.inbox, withIntermediateDirectories: true)
-        let existing = Set(AppPaths.inboxItems().map(\.lastPathComponent))
-        let uniqueName = FilenamePlanner.uniqueName(preferredName, existing: existing)
-        let destination = AppPaths.inbox.appendingPathComponent(uniqueName)
+        try FileManager.default.createDirectory(at: AppPaths.received, withIntermediateDirectories: true)
+        let destination = receivedFile(named: fileName)
         try FileManager.default.moveItem(at: assembledURL, to: destination)
-        try FileManager.default.setAttributes(
+        try? FileManager.default.setAttributes(
             [.modificationDate: modifiedAt],
             ofItemAtPath: destination.path
         )

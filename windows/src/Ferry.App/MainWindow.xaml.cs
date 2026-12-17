@@ -81,6 +81,23 @@ public partial class MainWindow : Window
         _viewModel.ChooseInboxDirectory();
     }
 
+    private async void ChooseFiles_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        await _viewModel.ChooseFilesToSendAsync();
+    }
+
+    private async void TransferAction_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: TransferRow row })
+        {
+            await _viewModel.HandleTransferActionAsync(row.Id);
+        }
+    }
+
     private void OpenInbox_Click(
         object sender,
         RoutedEventArgs e)

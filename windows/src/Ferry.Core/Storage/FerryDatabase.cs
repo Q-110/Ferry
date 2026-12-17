@@ -57,7 +57,8 @@ public sealed record TransferEntity(
     DateTimeOffset CreatedAtUtc,
     string? SourcePath,
     string? DestinationPath,
-    string? Error)
+    string? Error,
+    TransferSourceKind SourceKind = TransferSourceKind.Clipboard)
 {
     public FileTransfer ToDto()
     {
@@ -458,12 +459,12 @@ public sealed class FerryDatabase : IDisposable
                     (Id, Direction, State, Name, MediaType, Length,
                      LastModifiedUtc, Sha256, ChunkSize, ChunkHashesJson,
                      CompletedChunksJson, CreatedAtUtc, SourcePath,
-                     DestinationPath, Error)
+                     DestinationPath, Error, SourceKind)
                 VALUES
                     ($id, $direction, $state, $name, $mediaType, $length,
                      $lastModifiedUtc, $sha256, $chunkSize, $chunkHashes,
                      $completedChunks, $createdAtUtc, $sourcePath,
-                     $destinationPath, $error)
+                     $destinationPath, $error, $sourceKind)
                 """;
             AddTransferParameters(command, transfer);
             command.ExecuteNonQuery();
@@ -481,7 +482,7 @@ public sealed class FerryDatabase : IDisposable
                 SELECT Id, Direction, State, Name, MediaType, Length,
                        LastModifiedUtc, Sha256, ChunkSize, ChunkHashesJson,
                        CompletedChunksJson, CreatedAtUtc, SourcePath,
-                       DestinationPath, Error
+                       DestinationPath, Error, SourceKind
                 FROM file_transfers
                 WHERE Id = $id
                 """;
@@ -502,7 +503,7 @@ public sealed class FerryDatabase : IDisposable
                 SELECT Id, Direction, State, Name, MediaType, Length,
                        LastModifiedUtc, Sha256, ChunkSize, ChunkHashesJson,
                        CompletedChunksJson, CreatedAtUtc, SourcePath,
-                       DestinationPath, Error
+                       DestinationPath, Error, SourceKind
                 FROM file_transfers
                 ORDER BY CreatedAtUtc DESC
                 """;
@@ -539,7 +540,8 @@ public sealed class FerryDatabase : IDisposable
                     CreatedAtUtc = $createdAtUtc,
                     SourcePath = $sourcePath,
                     DestinationPath = $destinationPath,
-                    Error = $error
+                    Error = $error,
+                    SourceKind = $sourceKind
                 WHERE Id = $id
                 """;
             AddTransferParameters(command, transfer);
@@ -620,11 +622,13 @@ public sealed class FerryDatabase : IDisposable
                     CreatedAtUtc TEXT NOT NULL,
                     SourcePath TEXT NULL,
                     DestinationPath TEXT NULL,
-                    Error TEXT NULL
+                    Error TEXT NULL,
+                    SourceKind TEXT NOT NULL DEFAULT 'clipboard'
                 );
                 """;
             command.ExecuteNonQuery();
             EnsureClipboardSequenceColumn(connection);
+            EnsureTransferSourceColumn(connection);
         }
     }
 
@@ -703,6 +707,37 @@ public sealed class FerryDatabase : IDisposable
         alter.ExecuteNonQuery();
     }
 
+    private static void EnsureTransferSourceColumn(
+        SqliteConnection connection)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = "PRAGMA table_info(file_transfers)";
+        using var reader = check.ExecuteReader();
+        var exists = false;
+        while (reader.Read())
+        {
+            if (string.Equals(
+                reader.GetString(1),
+                "SourceKind",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                exists = true;
+                break;
+            }
+        }
+
+        reader.Close();
+        if (exists)
+        {
+            return;
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText =
+            "ALTER TABLE file_transfers ADD COLUMN SourceKind TEXT NOT NULL DEFAULT 'clipboard'";
+        alter.ExecuteNonQuery();
+    }
+
     private static TransferEntity ReadTransfer(SqliteDataReader reader)
     {
         return new TransferEntity(
@@ -724,7 +759,8 @@ public sealed class FerryDatabase : IDisposable
             ParseDate(reader.GetString(11)),
             reader.IsDBNull(12) ? null : reader.GetString(12),
             reader.IsDBNull(13) ? null : reader.GetString(13),
-            reader.IsDBNull(14) ? null : reader.GetString(14));
+            reader.IsDBNull(14) ? null : reader.GetString(14),
+            ParseSourceKind(reader.IsDBNull(15) ? null : reader.GetString(15)));
     }
 
     private static void AddTransferParameters(
@@ -760,6 +796,9 @@ public sealed class FerryDatabase : IDisposable
         command.Parameters.AddWithValue(
             "$error",
             (object?)transfer.Error ?? DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$sourceKind",
+            ToWire(transfer.SourceKind));
     }
 
     private static JsonSerializerOptions CreateJsonOptions()
@@ -822,5 +861,36 @@ public sealed class FerryDatabase : IDisposable
             out var state)
             ? state
             : TransferState.Failed;
+    }
+
+    private static string ToWire(TransferSourceKind sourceKind)
+    {
+        return sourceKind switch
+        {
+            TransferSourceKind.Selected => "selected",
+            TransferSourceKind.Remote => "remote",
+            _ => "clipboard"
+        };
+    }
+
+    private static TransferSourceKind ParseSourceKind(string? value)
+    {
+        if (string.Equals(
+            value,
+            "selected",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return TransferSourceKind.Selected;
+        }
+
+        if (string.Equals(
+            value,
+            "remote",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return TransferSourceKind.Remote;
+        }
+
+        return TransferSourceKind.Clipboard;
     }
 }

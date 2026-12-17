@@ -46,4 +46,59 @@ public sealed class DatabaseMigrationTests
         Assert.Equal(0, migrated.CaptureSequence);
         Assert.Equal(ClipboardOrigin.Windows, migrated.Origin);
     }
+
+    [Fact]
+    public void ExistingTransferTable_GainsClipboardSourceColumn()
+    {
+        using var directory = new TemporaryDirectory();
+        var path = Path.Combine(directory.Path, "old-transfers.db");
+        var id = Guid.NewGuid();
+        using (var connection = new SqliteConnection(
+            $"Data Source={path}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                CREATE TABLE file_transfers (
+                    Id TEXT PRIMARY KEY,
+                    Direction TEXT NOT NULL,
+                    State TEXT NOT NULL,
+                    Name TEXT NOT NULL,
+                    MediaType TEXT NOT NULL,
+                    Length INTEGER NOT NULL,
+                    LastModifiedUtc TEXT NOT NULL,
+                    Sha256 TEXT NOT NULL,
+                    ChunkSize INTEGER NOT NULL,
+                    ChunkHashesJson TEXT NOT NULL,
+                    CompletedChunksJson TEXT NOT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    SourcePath TEXT NULL,
+                    DestinationPath TEXT NULL,
+                    Error TEXT NULL
+                );
+                INSERT INTO file_transfers
+                    (Id, Direction, State, Name, MediaType, Length,
+                     LastModifiedUtc, Sha256, ChunkSize, ChunkHashesJson,
+                     CompletedChunksJson, CreatedAtUtc, SourcePath,
+                     DestinationPath, Error)
+                VALUES
+                    ($id, 'toIphone', 'ready', 'old.png', 'image/png', 3,
+                     '2026-12-17T08:00:00.0000000+00:00',
+                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                     33554432, '["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]',
+                     '[]', '2026-12-17T08:00:00.0000000+00:00',
+                     'C:\old.png', NULL, NULL)
+                """;
+            command.Parameters.AddWithValue("$id", id.ToString("D"));
+            command.ExecuteNonQuery();
+        }
+
+        using var database = new FerryDatabase(path);
+        var migrated = database.GetTransfer(id);
+
+        Assert.NotNull(migrated);
+        Assert.Equal(TransferSourceKind.Clipboard, migrated.SourceKind);
+        Assert.Equal("old.png", migrated.Name);
+    }
 }

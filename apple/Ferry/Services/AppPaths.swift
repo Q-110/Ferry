@@ -2,6 +2,8 @@ import FerryKit
 import Foundation
 
 enum AppPaths {
+    private static let legacyInboxMigrationKey = "ferry.receivedInboxMigration.v1"
+
     static var applicationSupport: URL {
         let root = FileManager.default.urls(
             for: .applicationSupportDirectory,
@@ -14,7 +16,11 @@ enum AppPaths {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    static var inbox: URL {
+    static var received: URL {
+        documents.appendingPathComponent("Received", isDirectory: true)
+    }
+
+    static var legacySystemInbox: URL {
         documents.appendingPathComponent("Inbox", isDirectory: true)
     }
 
@@ -71,7 +77,14 @@ enum AppPaths {
     }
 
     static func ensureDirectories() throws {
-        for url in [applicationSupport, inbox, imports, transfers, uploadIntents, sharedImports] {
+        for url in [
+            applicationSupport,
+            received,
+            imports,
+            transfers,
+            uploadIntents,
+            sharedImports
+        ] {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             var excludedURL = url
             var values = URLResourceValues()
@@ -88,7 +101,7 @@ enum AppPaths {
 
     static func inboxItems() -> [URL] {
         guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: inbox,
+            at: received,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
@@ -98,6 +111,24 @@ enum AppPaths {
             let left = try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let right = try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             return (left ?? .distantPast) > (right ?? .distantPast)
+        }
+    }
+
+    static func migrateLegacySystemInboxIfNeeded(
+        defaults: UserDefaults = .standard
+    ) {
+        guard !defaults.bool(forKey: legacyInboxMigrationKey) else {
+            return
+        }
+        let result = ReceivedInboxMigration.copyRegularFiles(
+            from: legacySystemInbox,
+            to: received
+        )
+        switch result {
+        case .noLegacyDirectory, .completed(_, _):
+            defaults.set(true, forKey: legacyInboxMigrationKey)
+        case .incomplete(_, _, _), .unreadable:
+            return
         }
     }
 }

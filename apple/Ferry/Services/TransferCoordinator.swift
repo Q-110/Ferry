@@ -430,6 +430,22 @@ final class TransferCoordinator: ObservableObject {
                 )
             }
         }
+        let acknowledgedDeliveryIDs = records.values
+            .filter {
+                $0.delivery?.isPlaced == true &&
+                $0.transfer.state == .completed
+            }
+            .map { $0.transfer.id }
+        for transferID in acknowledgedDeliveryIDs {
+            storageBlockedIDs.remove(transferID)
+            pendingRelayIDs.remove(transferID)
+            if let record = records.removeValue(forKey: transferID) {
+                TransferStorage.cleanup(
+                    transferID: transferID,
+                    sourceIntentID: record.sourceIntentID
+                )
+            }
+        }
         for transfer in list.transfers where transfer.state == .canceled {
             storageBlockedIDs.remove(transfer.id)
             pendingRelayIDs.remove(transfer.id)
@@ -441,13 +457,18 @@ final class TransferCoordinator: ObservableObject {
             }
         }
         let staleCompleted = records.values.filter { record in
-            record.transfer.direction == .toiPhone
-                && record.transfer.state == .completed
-                && !hasAssembledFile(record.transfer.id)
-                && TransferStorage.downloadedChunkIndices(
+            guard record.transfer.direction == .toiPhone else {
+                return false
+            }
+            return ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+                serverCompleted: record.transfer.state == .completed,
+                hasAssembledFile: hasAssembledFile(record.transfer.id),
+                delivery: record.delivery,
+                hasDownloadedChunks: !TransferStorage.downloadedChunkIndices(
                     transferID: record.transfer.id,
                     chunkCount: record.transfer.chunkCount
                 ).isEmpty
+            )
         }.map { $0.transfer.id }
         for transferID in staleCompleted {
             if let record = records.removeValue(forKey: transferID) {
@@ -491,8 +512,8 @@ final class TransferCoordinator: ObservableObject {
         preflightIncomingTransfers()
         saveRecords()
         publish()
-        await scheduleAvailable()
         await finishReadyRecords()
+        await scheduleAvailable()
     }
 
     func send(stagedFile: StagedFile) async throws {
@@ -586,8 +607,8 @@ final class TransferCoordinator: ObservableObject {
             throw error
         }
 
-        await scheduleAvailable()
         await finishReadyRecords()
+        await scheduleAvailable()
     }
 
     func retry(transferID: UUID) async {
@@ -599,11 +620,14 @@ final class TransferCoordinator: ObservableObject {
         preflightIncomingTransfers()
         saveRecords()
         publish()
-        await scheduleAvailable()
         await finishReadyRecords()
+        await scheduleAvailable()
     }
 
     func cancel(transferID: UUID) async {
+        if records[transferID]?.delivery?.isPlaced == true {
+            return
+        }
         cancelingIDs.insert(transferID)
         let sourceIntentID = records[transferID]?.sourceIntentID
         await BackgroundTransferManager.shared.cancelTransferAndWait(id: transferID)
@@ -631,13 +655,34 @@ final class TransferCoordinator: ObservableObject {
             _ = try? await client.cancelFile(id: transferID, timeout: 5)
         }
         preflightIncomingTransfers()
-        await scheduleAvailable()
         await finishReadyRecords()
+        await scheduleAvailable()
     }
 
     func setForeground(_ foreground: Bool) async {
         isForeground = foreground
         if foreground {
+            var clearedRelayDenial = false
+            for (transferID, record) in records {
+                guard
+                    record.error == TransferOperationError.relayDenied.localizedDescription,
+                    ReceivedDeliveryPolicy.canRecover(
+                        delivery: record.delivery,
+                        hasAssembledFile: hasAssembledFile(transferID),
+                        hasDeliveryTarget: hasDeliveryTarget(
+                            record.delivery
+                        )
+                    )
+                else {
+                    continue
+                }
+                records[transferID]?.error = nil
+                clearedRelayDenial = true
+            }
+            if clearedRelayDenial {
+                saveRecords()
+                publish()
+            }
             await presentPendingRelayIfNeeded()
             if !pendingIntents.isEmpty {
                 await reconcilePendingIntents()
@@ -645,8 +690,8 @@ final class TransferCoordinator: ObservableObject {
                 saveRecords()
                 publish()
             }
-            await scheduleAvailable()
             await finishReadyRecords()
+            await scheduleAvailable()
         }
     }
 
@@ -682,8 +727,8 @@ final class TransferCoordinator: ObservableObject {
                 records[transferID]?.error = nil
                 saveRecords()
                 publish()
-                await scheduleAvailable()
                 await finishReadyRecords()
+                await scheduleAvailable()
             } else {
                 records[transferID]?.error = TransferOperationError.relayDenied.localizedDescription
                 saveRecords()
@@ -729,7 +774,9 @@ final class TransferCoordinator: ObservableObject {
         }
         for record in sortedRecords {
             let transferID = record.transfer.id
-            guard record.error == nil,
+            guard record.delivery?.isPlaced != true,
+                  !hasDeliveryTarget(record.delivery),
+                  record.error == nil,
                   record.transfer.state == .uploading || record.transfer.state == .ready,
                   !pendingRelayIDs.contains(transferID) else {
                 continue
@@ -949,8 +996,8 @@ final class TransferCoordinator: ObservableObject {
             )
         }
 
-        await scheduleAvailable()
         await finishReadyRecords()
+        await scheduleAvailable()
         if isForeground {
             await presentPendingRelayIfNeeded()
         }
@@ -1020,8 +1067,15 @@ final class TransferCoordinator: ObservableObject {
         for record in candidates {
             let transferID = record.transfer.id
             let currentState = records[transferID]?.transfer.state
+            let assembled = hasAssembledFile(transferID)
+            let hasTarget = hasDeliveryTarget(record.delivery)
+            let canRecover = ReceivedDeliveryPolicy.canRecover(
+                delivery: record.delivery,
+                hasAssembledFile: assembled,
+                hasDeliveryTarget: hasTarget
+            ) && record.error != TransferOperationError.relayDenied.localizedDescription
             guard records[transferID] != nil,
-                  records[transferID]?.error == nil,
+                  records[transferID]?.error == nil || canRecover,
                   currentState == .uploading
                     || currentState == .ready
                     || currentState == .completed,
@@ -1037,8 +1091,13 @@ final class TransferCoordinator: ObservableObject {
                     transferID: transferID,
                     chunkCount: record.transfer.chunkCount
                 )
-                if local.count == record.transfer.chunkCount
-                    || hasAssembledFile(transferID) {
+                let action = ReceivedDeliveryPolicy.nextAction(
+                    delivery: record.delivery,
+                    hasAssembledFile: assembled,
+                    hasDeliveryTarget: hasTarget,
+                    hasAllChunks: local.count == record.transfer.chunkCount
+                )
+                if action != .downloadMissingChunks {
                     await finishRecord(transferID)
                 }
             }
@@ -1109,6 +1168,72 @@ final class TransferCoordinator: ObservableObject {
             return
         }
         let transferID = record.transfer.id
+        if let delivery = record.delivery, delivery.isPlaced {
+            await acknowledgeDelivered(
+                record,
+                delivery: delivery
+            )
+            return
+        }
+        guard
+            !isShuttingDown,
+            !cancelingIDs.contains(transferID),
+            records[transferID] != nil
+        else {
+            return
+        }
+        var working = records[transferID] ?? record
+
+        if let planned = working.delivery {
+            let target = TransferStorage.receivedFile(
+                named: planned.fileName
+            )
+            if FileManager.default.fileExists(atPath: target.path) {
+                let matches = await receivedTargetMatches(
+                    planned,
+                    record: working
+                )
+                guard
+                    !isShuttingDown,
+                    !cancelingIDs.contains(transferID),
+                    records[transferID] != nil
+                else {
+                    return
+                }
+                if matches {
+                    let placed = planned.placed(at: Date())
+                    var updated = records[transferID] ?? working
+                    updated.delivery = placed
+                    updated.error = nil
+                    do {
+                        try persistRecord(updated)
+                    } catch {
+                        setError(
+                            transferID,
+                            "无法保存收件状态：" + error.localizedDescription
+                        )
+                        return
+                    }
+                    inboxRevision = UUID()
+                    publish()
+                    await acknowledgeDelivered(
+                        updated,
+                        delivery: placed
+                    )
+                    return
+                }
+                do {
+                    working = try planReceivedTarget(for: working)
+                } catch {
+                    setError(
+                        transferID,
+                        "无法保存收件计划：" + error.localizedDescription
+                    )
+                    return
+                }
+            }
+        }
+
         let assembledURL = AppPaths.transferDirectory(transferID)
             .appendingPathComponent("assembled.tmp")
 
@@ -1139,35 +1264,146 @@ final class TransferCoordinator: ObservableObject {
         guard !isShuttingDown,
               !cancelingIDs.contains(transferID),
               records[transferID] != nil else {
-            TransferStorage.cleanup(
-                transferID: transferID,
-                sourceIntentID: record.sourceIntentID
+            return
+        }
+        working = records[transferID] ?? working
+
+        for _ in 0..<4 {
+            if working.delivery == nil {
+                do {
+                    working = try planReceivedTarget(for: working)
+                } catch {
+                    setError(
+                        transferID,
+                        "无法保存收件计划：" + error.localizedDescription
+                    )
+                    return
+                }
+            }
+            guard let planned = working.delivery else {
+                setError(transferID, "无法保存收件计划")
+                return
+            }
+            let target = TransferStorage.receivedFile(
+                named: planned.fileName
+            )
+            if FileManager.default.fileExists(atPath: target.path) {
+                let matches = await receivedTargetMatches(
+                    planned,
+                    record: working
+                )
+                guard
+                    !isShuttingDown,
+                    !cancelingIDs.contains(transferID),
+                    records[transferID] != nil
+                else {
+                    return
+                }
+                if matches {
+                    let placed = planned.placed(at: Date())
+                    var updated = records[transferID] ?? working
+                    updated.delivery = placed
+                    updated.error = nil
+                    do {
+                        try persistRecord(updated)
+                    } catch {
+                        setError(
+                            transferID,
+                            "无法保存收件状态：" + error.localizedDescription
+                        )
+                        return
+                    }
+                    inboxRevision = UUID()
+                    publish()
+                    await acknowledgeDelivered(
+                        updated,
+                        delivery: placed
+                    )
+                    return
+                }
+                do {
+                    working = try planReceivedTarget(for: working)
+                } catch {
+                    setError(
+                        transferID,
+                        "无法保存收件计划：" + error.localizedDescription
+                    )
+                    return
+                }
+                continue
+            }
+
+            do {
+                _ = try TransferStorage.moveIntoReceived(
+                    assembledURL: assembledURL,
+                    fileName: planned.fileName,
+                    modifiedAt: working.transfer.lastModifiedUtc
+                )
+            } catch {
+                if FileManager.default.fileExists(atPath: target.path) {
+                    continue
+                }
+                setError(transferID, error.localizedDescription)
+                return
+            }
+
+            let placedDelivery = planned.placed(at: Date())
+            var placedRecord = working
+            placedRecord.delivery = placedDelivery
+            placedRecord.error = nil
+            do {
+                try persistRecord(placedRecord)
+            } catch {
+                setError(
+                    transferID,
+                    "无法保存收件状态：" + error.localizedDescription
+                )
+                return
+            }
+            inboxRevision = UUID()
+            publish()
+            await acknowledgeDelivered(
+                placedRecord,
+                delivery: placedDelivery
             )
             return
         }
+        setError(transferID, "无法确定收件文件名")
+    }
 
+    private func acknowledgeDelivered(
+        _ record: LocalTransferRecord,
+        delivery: ReceivedDelivery
+    ) async {
+        guard let client else {
+            return
+        }
+        guard delivery.isPlaced else {
+            return
+        }
+        let transferID = record.transfer.id
         do {
             let result = try await withRelayConsent(
                 transferID: transferID,
                 alreadyAllowed: record.allowRelay
             ) { allowRelay in
-                try await client.completeFile(id: transferID, allowRelay: allowRelay)
+                try await client.completeFile(
+                    id: transferID,
+                    allowRelay: allowRelay
+                )
             }
             guard result.value.state == .completed else {
                 throw TransferOperationError.invalidState
             }
-            guard records[transferID] != nil else {
+            guard !isShuttingDown,
+                  !cancelingIDs.contains(transferID),
+                  records[transferID] != nil else {
                 TransferStorage.cleanup(
                     transferID: transferID,
                     sourceIntentID: record.sourceIntentID
                 )
                 return
             }
-            _ = try TransferStorage.moveIntoInbox(
-                assembledURL: assembledURL,
-                preferredName: record.transfer.name,
-                modifiedAt: record.transfer.lastModifiedUtc
-            )
             serverTransfers[transferID] = result.value
             records.removeValue(forKey: transferID)
             TransferStorage.cleanup(
@@ -1177,7 +1413,7 @@ final class TransferCoordinator: ObservableObject {
             saveRecords()
             inboxRevision = UUID()
             publish()
-            onTransferCompleted?(record.transfer.name, true)
+            onTransferCompleted?(delivery.fileName, true)
             preflightIncomingTransfers()
             await scheduleAvailable()
         } catch TransferOperationError.relayPending {
@@ -1192,7 +1428,17 @@ final class TransferCoordinator: ObservableObject {
                 )
                 return
             }
-            setError(transferID, error.localizedDescription)
+            guard records[transferID] != nil else {
+                TransferStorage.cleanup(
+                    transferID: transferID,
+                    sourceIntentID: record.sourceIntentID
+                )
+                return
+            }
+            records[transferID]?.delivery = delivery
+            records[transferID]?.error = "文件已接收，等待与 Windows 同步"
+            saveRecords()
+            publish()
         }
     }
 
@@ -1271,6 +1517,8 @@ final class TransferCoordinator: ObservableObject {
         let incoming = records.values
             .filter {
                 $0.transfer.direction == .toiPhone
+                    && $0.delivery?.isPlaced != true
+                    && !hasDeliveryTarget($0.delivery)
                     && ($0.transfer.state == .uploading || $0.transfer.state == .ready)
             }
             .sorted { $0.transfer.createdAtUtc < $1.transfer.createdAtUtc }
@@ -1334,6 +1582,69 @@ final class TransferCoordinator: ObservableObject {
         )
     }
 
+    private func hasDeliveryTarget(
+        _ delivery: ReceivedDelivery?
+    ) -> Bool {
+        guard let delivery else {
+            return false
+        }
+        return FileManager.default.fileExists(
+            atPath: TransferStorage.receivedFile(
+                named: delivery.fileName
+            ).path
+        )
+    }
+
+    private func receivedTargetMatches(
+        _ delivery: ReceivedDelivery,
+        record: LocalTransferRecord
+    ) async -> Bool {
+        let target = TransferStorage.receivedFile(
+            named: delivery.fileName
+        )
+        guard FileManager.default.fileExists(atPath: target.path) else {
+            return false
+        }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try FileFingerprintBuilder.verify(
+                    fileAt: target,
+                    expectedLength: record.transfer.length,
+                    expectedSHA256: record.transfer.sha256
+                )
+            }.value
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func persistRecord(
+        _ record: LocalTransferRecord
+    ) throws {
+        var updated = records
+        updated[record.transfer.id] = record
+        try TransferStorage.writeRecords(updated)
+        records = updated
+    }
+
+    private func planReceivedTarget(
+        for record: LocalTransferRecord
+    ) throws -> LocalTransferRecord {
+        let fileName = TransferStorage.uniqueReceivedFileName(
+            preferredName: record.transfer.name
+        )
+        let delivery = ReceivedDelivery(
+            fileName: fileName,
+            plannedAtUtc: Date()
+        )
+        var planned = records[record.transfer.id] ?? record
+        planned.delivery = delivery
+        planned.error = nil
+        try persistRecord(planned)
+        return planned
+    }
+
     private func saveRecords() {
         TransferStorage.saveRecords(records)
     }
@@ -1342,7 +1653,14 @@ final class TransferCoordinator: ObservableObject {
         var merged = serverTransfers
         for record in records.values {
             var transfer = record.transfer
-            if let error = record.error {
+            if record.delivery?.isPlaced == true {
+                transfer = Self.updated(
+                    transfer,
+                    state: .completed,
+                    completedChunks: transfer.completedChunks,
+                    error: nil
+                )
+            } else if let error = record.error {
                 transfer = Self.updated(
                     transfer,
                     state: .failed,

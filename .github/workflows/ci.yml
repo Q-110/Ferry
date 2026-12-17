@@ -110,7 +110,6 @@ jobs:
         run: >
           python scripts/prepare-icons.py
           --ios-output apple/Ferry/Assets.xcassets/AppIcon.appiconset
-          --extension-output apple/FerryShare/Assets.xcassets/AppIcon.appiconset
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
@@ -121,11 +120,8 @@ jobs:
       - name: 生成 Xcode 工程
         run: xcodegen generate --spec apple/project.yml
 
-      - name: 构建稳定版未签名 IPA
-        run: bash scripts/build-ios-unsigned.sh Ferry-Stable dist/Ferry-Stable-unsigned.ipa
-
-      - name: 构建分享扩展实验版未签名 IPA
-        run: bash scripts/build-ios-unsigned.sh Ferry-Share dist/Ferry-Share-unsigned.ipa
+      - name: 构建 Ferry IPA
+        run: bash scripts/build-ios-unsigned.sh dist/Ferry-unsigned.ipa
 
       - name: 上传 iPhone 工件
         uses: actions/upload-artifact@v4
@@ -133,5 +129,4 @@ jobs:
           name: ferry-ios
           if-no-files-found: error
           path: |
-            dist/Ferry-Stable-unsigned.ipa
-            dist/Ferry-Share-unsigned.ipa
+            dist/Ferry-unsigned.ipa

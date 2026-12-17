@@ -64,11 +64,33 @@ public sealed partial class FileTransferService
         string sourcePath,
         CancellationToken cancellationToken = default)
     {
+        return await EnqueueAsync(
+            sourcePath,
+            TransferSourceKind.Clipboard,
+            cancellationToken);
+    }
+
+    public async Task<FileTransfer> EnqueueSelectedAsync(
+        string sourcePath,
+        CancellationToken cancellationToken = default)
+    {
+        return await EnqueueAsync(
+            sourcePath,
+            TransferSourceKind.Selected,
+            cancellationToken);
+    }
+
+    private async Task<FileTransfer> EnqueueAsync(
+        string sourcePath,
+        TransferSourceKind sourceKind,
+        CancellationToken cancellationToken)
+    {
         await _outboundGate.WaitAsync(cancellationToken);
         try
         {
             return await EnqueueOutboundCoreAsync(
                 sourcePath,
+                sourceKind,
                 cancellationToken);
         }
         finally
@@ -84,10 +106,12 @@ public sealed partial class FileTransferService
         await _outboundGate.WaitAsync(cancellationToken);
         try
         {
-            var previousImageIds = ListTransfers()
+            var previousImageIds = _database.ListTransfers()
                 .Where(
                     transfer =>
                         transfer.Direction == TransferDirection.ToIphone &&
+                        transfer.SourceKind == TransferSourceKind.Clipboard &&
+                        transfer.State != TransferState.Completed &&
                         transfer.MediaType.StartsWith(
                             "image/",
                             StringComparison.OrdinalIgnoreCase))
@@ -104,6 +128,7 @@ public sealed partial class FileTransferService
                 cancellationToken.ThrowIfCancellationRequested();
                 result.Add(await EnqueueOutboundCoreAsync(
                     sourcePath,
+                    TransferSourceKind.Clipboard,
                     cancellationToken));
             }
 
@@ -117,6 +142,7 @@ public sealed partial class FileTransferService
 
     private async Task<FileTransfer> EnqueueOutboundCoreAsync(
         string sourcePath,
+        TransferSourceKind sourceKind,
         CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(sourcePath);
@@ -146,7 +172,8 @@ public sealed partial class FileTransferService
             now,
             fullPath,
             null,
-            null);
+            null,
+            sourceKind);
         _database.CreateTransfer(transfer);
         _database.AddEvent(EventTypes.File, transfer.Id, now);
         return transfer.ToDto();
@@ -198,7 +225,8 @@ public sealed partial class FileTransferService
                 now,
                 null,
                 partialPath,
-                null);
+                null,
+                TransferSourceKind.Remote);
             _database.CreateTransfer(transfer);
             _database.AddEvent(EventTypes.File, transfer.Id, now);
             return transfer.ToDto();
@@ -544,6 +572,19 @@ public sealed partial class FileTransferService
             TryDeleteFile(transfer.DestinationPath);
         }
 
+        _database.DeleteTransfer(id);
+        _database.AddEvent(
+            EventTypes.File,
+            id,
+            _clock.GetUtcNow());
+    }
+
+    public async Task RemoveFromQueueAsync(Guid id)
+    {
+        using var lease = await GetTransferLock(id).AcquireWriteAsync(
+            CancellationToken.None);
+        var transfer = RequireTransfer(id);
+        CleanupTransferFiles(transfer);
         _database.DeleteTransfer(id);
         _database.AddEvent(
             EventTypes.File,

@@ -17,8 +17,12 @@ namespace Ferry.App.ViewModels;
  */
 public sealed class MainViewModel : INotifyPropertyChanged
 {
+    private static readonly TimeSpan OperationErrorLifetime =
+        TimeSpan.FromSeconds(8);
     private readonly FerryServices _services;
     private readonly Action _retryServer;
+    private readonly TimeProvider _clock;
+    private readonly Func<IReadOnlyList<string>?> _filePicker;
     private string _serverStatusText = "正在启动";
     private string _serverDetail = string.Empty;
     private string _connectionStatusText = "尚未配对";
@@ -28,7 +32,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _clipboardDetail = string.Empty;
     private string _inboxDirectory = string.Empty;
     private string _errorMessage = string.Empty;
+    private string _operationError = string.Empty;
     private string _pairingFeedback = string.Empty;
+    private string _operationErrorRuntimeMessage = string.Empty;
+    private DateTimeOffset _operationErrorShownAtUtc;
     private ImageSource? _pairingQr;
     private bool _isPaired;
     private bool _canPair;
@@ -38,14 +45,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private Guid _lastClipboardId;
     private ClipboardOrigin? _lastClipboardOrigin;
     private string _transferSignature = string.Empty;
+    private readonly HashSet<Guid> _pendingTransferIds = [];
     private bool _suppressSettings;
+    private bool _isEnqueuingFiles;
 
     public MainViewModel(
         FerryServices services,
-        Action retryServer)
+        Action retryServer,
+        TimeProvider? clock = null,
+        Func<IReadOnlyList<string>?>? filePicker = null)
     {
         _services = services;
         _retryServer = retryServer;
+        _clock = clock ?? TimeProvider.System;
+        _filePicker = filePicker ?? PickFilesWithDialog;
         _services.Runtime.SystemClipboardChanged +=
             OnSystemClipboardChanged;
         Refresh();
@@ -57,6 +70,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         get;
     } = [];
+
+    public bool CanChooseFiles
+    {
+        get
+        {
+            return !_isEnqueuingFiles;
+        }
+    }
 
     public string ServerStatusText
     {
@@ -209,7 +230,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PairedDeviceText = paired is null
             ? string.Empty
             : $"{paired.DeviceName} · {paired.PairedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
-        ErrorMessage = runtime.ErrorMessage ?? string.Empty;
+        var runtimeError = runtime.ErrorMessage ?? string.Empty;
+        if (!string.IsNullOrEmpty(_operationError) &&
+            (runtimeError != _operationErrorRuntimeMessage ||
+             _clock.GetUtcNow() - _operationErrorShownAtUtc >= OperationErrorLifetime))
+        {
+            _operationError = string.Empty;
+        }
+
+        ErrorMessage = string.IsNullOrEmpty(_operationError)
+            ? runtimeError
+            : _operationError;
 
         if (runtime.ServerState == "running")
         {
@@ -319,6 +350,110 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             _services.Settings.SetInboxDirectory(dialog.SelectedPath);
             InboxDirectory = dialog.SelectedPath;
+        }
+    }
+
+    public async Task ChooseFilesToSendAsync()
+    {
+        if (_isEnqueuingFiles)
+        {
+            SetOperationError("正在加入文件，请稍候");
+            return;
+        }
+
+        var filePaths = _filePicker();
+        if (filePaths is { Count: > 0 })
+        {
+            await EnqueueSelectedFilesAsync(filePaths);
+        }
+    }
+
+    public async Task EnqueueSelectedFilesAsync(
+        IReadOnlyList<string> filePaths)
+    {
+        if (filePaths.Count == 0)
+        {
+            return;
+        }
+
+        if (_isEnqueuingFiles)
+        {
+            SetOperationError("正在加入文件，请稍候");
+            return;
+        }
+
+        _isEnqueuingFiles = true;
+        OnPropertyChanged(nameof(CanChooseFiles));
+        ClearOperationError();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var path in filePaths)
+            {
+                try
+                {
+                    await _services.Files.EnqueueSelectedAsync(path);
+                }
+                catch (Exception exception)
+                {
+                    failures.Add(
+                        Path.GetFileName(path) + "：" + exception.Message);
+                }
+            }
+        }
+        finally
+        {
+            _isEnqueuingFiles = false;
+            OnPropertyChanged(nameof(CanChooseFiles));
+            if (failures.Count > 0)
+            {
+                var prefix = failures.Count == filePaths.Count
+                    ? "加入文件失败："
+                    : "部分文件加入失败：";
+                SetOperationError(prefix + string.Join("；", failures));
+            }
+
+            _transferSignature = "refresh";
+            Refresh();
+        }
+    }
+
+    public async Task HandleTransferActionAsync(Guid id)
+    {
+        if (!_pendingTransferIds.Add(id))
+        {
+            return;
+        }
+
+        ClearOperationError();
+        var action = "移除";
+        try
+        {
+            var transfer = _services.Database.GetTransfer(id);
+            if (transfer is null)
+            {
+                return;
+            }
+
+            if (transfer.State == TransferState.Uploading)
+            {
+                action = "取消";
+                await _services.Files.CancelAsync(id);
+            }
+            else
+            {
+                await _services.Files.RemoveFromQueueAsync(id);
+            }
+        }
+        catch (Exception exception)
+        {
+            SetOperationError(action + "文件失败：" + exception.Message);
+        }
+        finally
+        {
+            _pendingTransferIds.Remove(id);
+            _transferSignature = "refresh";
+            Refresh();
         }
     }
 
@@ -488,11 +623,44 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _ => "已取消"
             };
             Transfers.Add(new TransferRow(
+                entity.Id,
                 entity.Name,
                 direction,
                 status,
-                progress));
+                progress,
+                entity.State == TransferState.Uploading));
         }
+    }
+
+    private void SetOperationError(string message)
+    {
+        _operationError = message;
+        _operationErrorShownAtUtc = _clock.GetUtcNow();
+        _operationErrorRuntimeMessage =
+            _services.Runtime.GetSnapshot().ErrorMessage ?? string.Empty;
+        ErrorMessage = message;
+    }
+
+    private void ClearOperationError()
+    {
+        _operationError = string.Empty;
+        _operationErrorRuntimeMessage = string.Empty;
+        _operationErrorShownAtUtc = default;
+        var runtime = _services.Runtime.GetSnapshot();
+        ErrorMessage = runtime.ErrorMessage ?? string.Empty;
+    }
+
+    private static IReadOnlyList<string>? PickFilesWithDialog()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择要发送到 iPhone 的文件",
+            CheckFileExists = true,
+            Multiselect = true
+        };
+        return dialog.ShowDialog() == true
+            ? dialog.FileNames
+            : null;
     }
 
     private static ImageSource CreateQrImage(string value)

@@ -590,6 +590,597 @@ final class FerryKitTests: XCTestCase {
         XCTAssertEqual(hiddenState.visibleID, snapshotC)
     }
 
+    func testReceivedDeliveryPolicyRequiresLocalDeliveryBeforeAcknowledgement() {
+        let placed = ReceivedDelivery(
+            fileName: "173657.png",
+            deliveredAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+        let planned = ReceivedDelivery(
+            fileName: "173657.png",
+            plannedAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+
+        XCTAssertTrue(ReceivedDeliveryPolicy.requiresAcknowledgement(
+            delivery: placed
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.requiresAcknowledgement(
+            delivery: planned
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.requiresAcknowledgement(
+            delivery: nil
+        ))
+        XCTAssertTrue(ReceivedDeliveryPolicy.canRecover(
+            delivery: placed,
+            hasAssembledFile: false,
+            hasDeliveryTarget: false
+        ))
+        XCTAssertTrue(ReceivedDeliveryPolicy.canRecover(
+            delivery: planned,
+            hasAssembledFile: false,
+            hasDeliveryTarget: true
+        ))
+        XCTAssertTrue(ReceivedDeliveryPolicy.canRecover(
+            delivery: nil,
+            hasAssembledFile: true,
+            hasDeliveryTarget: false
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.canRecover(
+            delivery: nil,
+            hasAssembledFile: false,
+            hasDeliveryTarget: false
+        ))
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: nil,
+                hasAssembledFile: false,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .downloadMissingChunks
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: nil,
+                hasAssembledFile: true,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .planAndDeliver
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: planned,
+                hasAssembledFile: false,
+                hasDeliveryTarget: false,
+                hasAllChunks: true
+            ),
+            .assembleWithPlannedTarget
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: planned,
+                hasAssembledFile: true,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .movePlannedAssembly
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: planned,
+                hasAssembledFile: false,
+                hasDeliveryTarget: true,
+                hasAllChunks: false
+            ),
+            .verifyPlannedTarget
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: placed,
+                hasAssembledFile: false,
+                hasDeliveryTarget: true,
+                hasAllChunks: false
+            ),
+            .acknowledgeDelivery
+        )
+    }
+
+    func testConnectionHealthPolicyKeepsConfirmedPathOnOrdinaryErrors() {
+        XCTAssertEqual(
+            ConnectionHealthPolicy.eventStreamFailed(
+                isUnauthorized: false
+            ),
+            .probePath
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.eventStreamFailed(
+                isUnauthorized: true
+            ),
+            .clearPairing
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.requestFailed(
+                isUnauthorized: false
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.requestFailed(
+                isUnauthorized: true
+            ),
+            .clearPairing
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.pathProbeApplication(
+                isLatest: true,
+                succeeded: true
+            ),
+            .applyOnline
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.pathProbeApplication(
+                isLatest: true,
+                succeeded: false
+            ),
+            .applyOffline
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.pathProbeApplication(
+                isLatest: false,
+                succeeded: false
+            ),
+            .discardSuperseded
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.pathProbeApplication(
+                isLatest: false,
+                succeeded: true
+            ),
+            .discardSuperseded
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.requestSucceeded(
+                hasConfirmedPath: true
+            ),
+            [.markOnline]
+        )
+        XCTAssertEqual(
+            ConnectionHealthPolicy.requestSucceeded(
+                hasConfirmedPath: false
+            ),
+            [.markOnline, .probePath]
+        )
+    }
+
+    func testStaleCompletedCleanupNeverDiscardsRecoverableDelivery() {
+        let delivery = ReceivedDelivery(
+            fileName: "173657.png",
+            deliveredAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+
+        XCTAssertFalse(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: true,
+            hasAssembledFile: true,
+            delivery: nil,
+            hasDownloadedChunks: false
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: true,
+            hasAssembledFile: false,
+            delivery: delivery,
+            hasDownloadedChunks: false
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: true,
+            hasAssembledFile: false,
+            delivery: nil,
+            hasDownloadedChunks: true
+        ))
+        XCTAssertTrue(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: true,
+            hasAssembledFile: false,
+            delivery: nil,
+            hasDownloadedChunks: false
+        ))
+        XCTAssertFalse(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: false,
+            hasAssembledFile: false,
+            delivery: nil,
+            hasDownloadedChunks: false
+        ))
+    }
+
+    func testReceivedDeliveryDecodesLegacyRecordWithoutDeliveryField() throws {
+        let legacy = try FerryJSON.decoder().decode(
+            LegacyTransferRecord.self,
+            from: Data(#"{"name":"old.bin"}"#.utf8)
+        )
+        XCTAssertEqual(legacy.name, "old.bin")
+        XCTAssertNil(legacy.delivery)
+
+        let delivery = ReceivedDelivery(
+            fileName: "173657.png",
+            deliveredAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+        let data = try FerryJSON.encoder().encode(
+            LegacyTransferRecord(name: "new.bin", delivery: delivery)
+        )
+        let decoded = try FerryJSON.decoder().decode(
+            LegacyTransferRecord.self,
+            from: data
+        )
+        XCTAssertEqual(decoded.delivery, delivery)
+
+        let legacyDelivery = try FerryJSON.decoder().decode(
+            ReceivedDelivery.self,
+            from: Data(
+                #"{"fileName":"173657.png","deliveredAtUtc":"2026-12-17T09:26:40Z"}"#.utf8
+            )
+        )
+        XCTAssertTrue(legacyDelivery.isPlaced)
+        XCTAssertEqual(
+            try XCTUnwrap(legacyDelivery.deliveredAtUtc),
+            legacyDelivery.plannedAtUtc
+        )
+
+        let planned = ReceivedDelivery(
+            fileName: "planned.png",
+            plannedAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+        let plannedData = try FerryJSON.encoder().encode(planned)
+        XCTAssertEqual(
+            try FerryJSON.decoder().decode(
+                ReceivedDelivery.self,
+                from: plannedData
+            ),
+            planned
+        )
+    }
+
+    func testReceivedInboxMigrationCopiesWithoutOverwritingOrDeletingLegacy() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let legacy = root.appendingPathComponent("Inbox", isDirectory: true)
+        let received = root.appendingPathComponent("Received", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+        try Data("legacy-a".utf8).write(to: legacy.appendingPathComponent("a.txt"))
+        try Data("legacy-b".utf8).write(to: legacy.appendingPathComponent("b.txt"))
+        try Data("existing-a".utf8).write(to: received.appendingPathComponent("a.txt"))
+        try FileManager.default.createDirectory(
+            at: legacy.appendingPathComponent("folder", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let folderChild = legacy
+            .appendingPathComponent("folder", isDirectory: true)
+            .appendingPathComponent("child.txt")
+        try Data("folder-child".utf8).write(
+            to: folderChild
+        )
+
+        let firstResult = ReceivedInboxMigration.copyRegularFiles(
+            from: legacy,
+            to: received
+        )
+
+        XCTAssertEqual(
+            firstResult,
+            .completed(
+                copied: ["a (1).txt", "b.txt"],
+                alreadyPresent: []
+            )
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: received.appendingPathComponent("a.txt")),
+            Data("existing-a".utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: received.appendingPathComponent("a (1).txt")),
+            Data("legacy-a".utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: received.appendingPathComponent("b.txt")),
+            Data("legacy-b".utf8)
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: received.appendingPathComponent("folder").path
+            )
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: legacy.appendingPathComponent("a.txt")),
+            Data("legacy-a".utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: legacy.appendingPathComponent("b.txt")),
+            Data("legacy-b".utf8)
+        )
+
+        let secondResult = ReceivedInboxMigration.copyRegularFiles(
+            from: legacy,
+            to: received
+        )
+        XCTAssertEqual(
+            secondResult,
+            .completed(
+                copied: [],
+                alreadyPresent: ["a (1).txt", "b.txt"]
+            )
+        )
+        XCTAssertEqual(
+            Set(
+                try FileManager.default.contentsOfDirectory(
+                    atPath: received.path
+                )
+            ),
+            Set(["a.txt", "a (1).txt", "b.txt"])
+        )
+    }
+
+    func testReceivedInboxMigrationLeavesLegacyUntouchedWhenUnreadable() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let legacy = root.appendingPathComponent("Inbox")
+        let received = root.appendingPathComponent("Received", isDirectory: true)
+        try Data("not-a-directory".utf8).write(to: legacy)
+        try FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+
+        let result = ReceivedInboxMigration.copyRegularFiles(
+            from: legacy,
+            to: received
+        )
+
+        XCTAssertEqual(result, .unreadable)
+        XCTAssertEqual(
+            try Data(contentsOf: legacy),
+            Data("not-a-directory".utf8)
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: received.path),
+            []
+        )
+    }
+
+    func testReceivedInboxMigrationDistinguishesMissingLegacyDirectory() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let received = root.appendingPathComponent("Received", isDirectory: true)
+        try FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+
+        let result = ReceivedInboxMigration.copyRegularFiles(
+            from: root.appendingPathComponent("Inbox", isDirectory: true),
+            to: received
+        )
+
+        XCTAssertEqual(result, .noLegacyDirectory)
+    }
+
+    func testReceivedInboxMigrationPartialFailureRetriesWithoutDuplicates() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let legacy = root.appendingPathComponent("Inbox", isDirectory: true)
+        let received = root.appendingPathComponent("Received", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+        try Data("alpha".utf8).write(to: legacy.appendingPathComponent("a.txt"))
+        try Data("bravo".utf8).write(to: legacy.appendingPathComponent("b.txt"))
+        let fileManager = FileManager.default
+
+        let firstResult = ReceivedInboxMigration.copyRegularFiles(
+            from: legacy,
+            to: received,
+            fileManager: fileManager
+        ) { source, destination in
+            if source.lastPathComponent == "b.txt" {
+                try? Data("partial".utf8).write(to: destination)
+                throw NSError(domain: "migration-test", code: 1)
+            }
+            try fileManager.copyItem(at: source, to: destination)
+        }
+
+        XCTAssertEqual(
+            firstResult,
+            .incomplete(
+                copied: ["a.txt"],
+                alreadyPresent: [],
+                failed: ["b.txt"]
+            )
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: received.path),
+            ["a.txt"]
+        )
+
+        let secondResult = ReceivedInboxMigration.copyRegularFiles(
+            from: legacy,
+            to: received,
+            fileManager: fileManager
+        ) { source, destination in
+            try fileManager.copyItem(at: source, to: destination)
+        }
+
+        XCTAssertEqual(
+            secondResult,
+            .completed(
+                copied: ["b.txt"],
+                alreadyPresent: ["a.txt"]
+            )
+        )
+        XCTAssertEqual(
+            Set(
+                try FileManager.default.contentsOfDirectory(
+                    atPath: received.path
+                )
+            ),
+            Set(["a.txt", "b.txt"])
+        )
+    }
+
+    func testReceivedRecoveryStateMachineAcrossCrashWindows() throws {
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let received = root.appendingPathComponent("Received", isDirectory: true)
+        try FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+        let content = Data("received-image-bytes".utf8)
+        let digest = FileFingerprintBuilder.hex(SHA256.hash(data: content))
+        let assembled = root.appendingPathComponent("assembled.tmp")
+        try content.write(to: assembled)
+        let planned = ReceivedDelivery(
+            fileName: "173657.png",
+            plannedAtUtc: Date(timeIntervalSince1970: 1_797_427_600)
+        )
+
+        let persistedPlan = try FerryJSON.encoder().encode(planned)
+        let recoveredPlan = try FerryJSON.decoder().decode(
+            ReceivedDelivery.self,
+            from: persistedPlan
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: recoveredPlan,
+                hasAssembledFile: true,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .movePlannedAssembly
+        )
+
+        let target = received.appendingPathComponent(planned.fileName)
+        try FileManager.default.moveItem(at: assembled, to: target)
+
+        let recoveredAfterMove = try FerryJSON.decoder().decode(
+            ReceivedDelivery.self,
+            from: persistedPlan
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: recoveredAfterMove,
+                hasAssembledFile: false,
+                hasDeliveryTarget: true,
+                hasAllChunks: false
+            ),
+            .verifyPlannedTarget
+        )
+        XCTAssertNoThrow(try FileFingerprintBuilder.verify(
+            fileAt: target,
+            expectedLength: Int64(content.count),
+            expectedSHA256: digest
+        ))
+
+        let placed = recoveredAfterMove.placed(
+            at: Date(timeIntervalSince1970: 1_797_427_601)
+        )
+        let persistedPlaced = try FerryJSON.encoder().encode(placed)
+        let recoveredPlaced = try FerryJSON.decoder().decode(
+            ReceivedDelivery.self,
+            from: persistedPlaced
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: recoveredPlaced,
+                hasAssembledFile: false,
+                hasDeliveryTarget: true,
+                hasAllChunks: false
+            ),
+            .acknowledgeDelivery
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: received.path),
+            ["173657.png"]
+        )
+        XCTAssertEqual(try Data(contentsOf: target), content)
+
+        let plannedAwaitingAssembly = ReceivedDelivery(
+            fileName: "pending.bin",
+            plannedAtUtc: Date(timeIntervalSince1970: 1_797_427_602)
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: plannedAwaitingAssembly,
+                hasAssembledFile: false,
+                hasDeliveryTarget: false,
+                hasAllChunks: true
+            ),
+            .assembleWithPlannedTarget
+        )
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: plannedAwaitingAssembly,
+                hasAssembledFile: false,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .downloadMissingChunks
+        )
+
+        let legacyContent = Data("legacy-completed-image".utf8)
+        let legacyDigest = FileFingerprintBuilder.hex(
+            SHA256.hash(data: legacyContent)
+        )
+        let legacyAssembled = root.appendingPathComponent("legacy.tmp")
+        try legacyContent.write(to: legacyAssembled)
+        XCTAssertFalse(ReceivedDeliveryPolicy.shouldRemoveStaleCompleted(
+            serverCompleted: true,
+            hasAssembledFile: true,
+            delivery: nil,
+            hasDownloadedChunks: false
+        ))
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: nil,
+                hasAssembledFile: true,
+                hasDeliveryTarget: false,
+                hasAllChunks: false
+            ),
+            .planAndDeliver
+        )
+        let legacyPlan = ReceivedDelivery(
+            fileName: "173658.png",
+            plannedAtUtc: Date(timeIntervalSince1970: 1_797_427_603)
+        )
+        let legacyTarget = received.appendingPathComponent(
+            legacyPlan.fileName
+        )
+        try FileManager.default.moveItem(
+            at: legacyAssembled,
+            to: legacyTarget
+        )
+        XCTAssertNoThrow(try FileFingerprintBuilder.verify(
+            fileAt: legacyTarget,
+            expectedLength: Int64(legacyContent.count),
+            expectedSHA256: legacyDigest
+        ))
+        XCTAssertEqual(
+            ReceivedDeliveryPolicy.nextAction(
+                delivery: legacyPlan.placed(
+                    at: Date(timeIntervalSince1970: 1_797_427_604)
+                ),
+                hasAssembledFile: false,
+                hasDeliveryTarget: true,
+                hasAllChunks: false
+            ),
+            .acknowledgeDelivery
+        )
+        XCTAssertEqual(
+            Set(
+                try FileManager.default.contentsOfDirectory(
+                    atPath: received.path
+                )
+            ),
+            Set(["173657.png", "173658.png"])
+        )
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -654,4 +1245,9 @@ final class FerryKitTests: XCTestCase {
             error: nil
         )
     }
+}
+
+private struct LegacyTransferRecord: Codable {
+    let name: String
+    let delivery: ReceivedDelivery?
 }
